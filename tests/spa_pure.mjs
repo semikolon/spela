@@ -541,6 +541,26 @@ eq([{title:"Unknown",rt:null,tasteBoost:5},{title:"Known",rt:20}].sort(taste.com
 eq(taste.applyTasteBoost({title:"Strong"},picks,true).tasteBoost,5,"watchlist overlap inherits the same taste signal");
 eq(taste.applyTasteBoost({title:"Strong"},picks,false).tasteBoost,0,"same-named movie does not inherit a series preference");
 {
+  // 2026-11-22: the To-Watch list flashed through a new order on every score that
+  // arrived. It must re-sort once, after the last lookup, and never under a user who
+  // has scrolled or focused a row.
+  const build=(o)=>{
+    const sorted=[],timers=[];
+    const settle=new Function("toWatchMetaActive","toWatchMetaQueue","document","sortTasteRows","setTimeout","TASTE_SETTLE_MS","TASTE_SETTLE_MAX_MS",
+      ["tasteLookupsPending","userHasScrolled","settleTasteBox"].map(extract).join("\n")+";return settleTasteBox;")(
+      o.active||0,o.queue||[],{scrollingElement:{scrollTop:o.scrollTop||0},activeElement:null},
+      b=>sorted.push(b),(fn,ms)=>timers.push(ms),250,5000);
+    const box={__tasteSince:Date.now()-(o.waited||0),__tasteDone:!!o.done,contains:()=>!!o.focused};
+    settle(box); return {box,sorted,timers};
+  };
+  let r=build({}); eq([r.sorted.length,r.box.__tasteDone],[1,true],"idle list re-sorts once");
+  r=build({active:2}); eq([r.sorted.length,r.timers.length,r.box.__tasteDone],[0,1,false],"lookups still arriving: wait, do not sort");
+  r=build({queue:[1],waited:6000}); eq([r.sorted.length,r.box.__tasteDone],[1,true],"a lookup that never returns cannot hold the sort forever");
+  r=build({scrollTop:400}); eq([r.sorted.length,r.box.__tasteDone],[0,true],"a scrolled list is never re-sorted under the user");
+  r=build({focused:true}); eq([r.sorted.length,r.box.__tasteDone],[0,true],"a focused row is never moved");
+  r=build({done:true}); eq([r.sorted.length,r.timers.length],[0,0],"a list already settled stays put");
+}
+{
   const pending=[],calls=[];
   const loader=new Function("api","titleMetaQS",`const toWatchMetaCache=new Map(),toWatchMetaQueue=[];let toWatchMetaActive=0;${extract("pumpToWatchMeta")} ${extract("loadToWatchMeta")} return loadToWatchMeta;`)(
     key=>{calls.push(key);return new Promise(resolve=>pending.push(resolve));},x=>x.title);

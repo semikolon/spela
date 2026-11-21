@@ -1627,17 +1627,32 @@ function sortTasteRows(box){
   if(rows.every((r,i)=>r===sorted[i])) return;
   sorted.forEach(r=>box.appendChild(r));
 }
+// A list re-sorts ONCE per visit: when the last score lookup has come back, so rows
+// that had no score yet move up a single time. Before 2026-11-22 every response
+// re-sorted the list 120 ms later, and with 69 rows arriving over several seconds it
+// flashed through a new order each time, and rows moved under a scrolling thumb.
+// Never after the user has scrolled or focused a row: a list does not move under him.
+const TASTE_SETTLE_MS=250, TASTE_SETTLE_MAX_MS=5000;
+function tasteLookupsPending(){ return toWatchMetaActive>0 || toWatchMetaQueue.length>0; }
+function userHasScrolled(){ const s=document.scrollingElement; return !!s && s.scrollTop>40; }
+function settleTasteBox(box){
+  if(box.__tasteDone) return;
+  const waited=Date.now()-box.__tasteSince;
+  if(tasteLookupsPending() && waited<TASTE_SETTLE_MAX_MS){
+    box.__sortTimer=setTimeout(()=>settleTasteBox(box),TASTE_SETTLE_MS); return;
+  }
+  box.__tasteDone=true;
+  if(userHasScrolled() || box.contains(document.activeElement)) return;
+  sortTasteRows(box);
+}
 function refreshTasteRow(row,item,rt){
   if(typeof rt==="number") item.rt=rt;
   row.__sortItem=item;
   const box=row.parentElement;
-  if(!box?.classList.contains("taste-sorted")) return;
+  if(!box?.classList.contains("taste-sorted") || box.__tasteDone) return;
+  if(!box.__tasteSince) box.__tasteSince=Date.now();
   clearTimeout(box.__sortTimer);
-  box.__sortTimer=setTimeout(()=>{
-    if(box.contains(document.activeElement)){
-      box.addEventListener("focusout",()=>setTimeout(()=>sortTasteRows(box),0),{once:true});
-    }else sortTasteRows(box);
-  },120);
+  box.__sortTimer=setTimeout(()=>settleTasteBox(box),TASTE_SETTLE_MS);
 }
 const toWatchMetaCache=new Map(), toWatchMetaQueue=[];
 let toWatchMetaActive=0;
