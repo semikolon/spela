@@ -19,6 +19,7 @@ use tower_http::cors::{Any, CorsLayer};
 use crate::cast::{self, CastController};
 use crate::config::Config;
 use crate::disk;
+use crate::pick;
 use crate::search::{SearchEngine, SearchResult};
 use crate::state::{AppState, CurrentStream, InProgressEntry, HWM_CLEAR_FRACTION};
 use crate::subtitles;
@@ -793,6 +794,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
             get(handle_watchlist).post(handle_watchlist_add),
         )
         .route("/title-meta", get(handle_title_meta))
+        .route("/pick/next", post(handle_pick_next))
         .route(
             "/show-notes",
             get(handle_show_notes).post(handle_show_notes_set),
@@ -9007,6 +9009,232 @@ async fn handle_show_notes_set(Json(body): Json<Value>) -> Json<Value> {
         Ok(_) => Json(json!({"ok": true, "wrote": wrote, "total": store.notes.len()})),
         Err(e) => Json(json!({"ok": false, "error": e.to_string()})),
     }
+}
+
+/// Where the titles already offered as a pick are kept, so no pick repeats.
+fn picks_offered_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config/spela/picks_offered.json"))
+}
+
+fn load_picks_offered() -> Vec<Value> {
+    picks_offered_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn record_pick_offered(title: &str, is_tv: bool) {
+    let mut all = load_picks_offered();
+    all.push(json!({
+        "title": title,
+        "media_type": if is_tv { "tv" } else { "movie" },
+        "at": chrono::Utc::now().to_rfc3339(),
+    }));
+    let keep = all.len().saturating_sub(400);
+    let all: Vec<Value> = all.into_iter().skip(keep).collect();
+    if let Some(p) = picks_offered_path() {
+        let _ = std::fs::write(p, serde_json::to_string_pretty(&all).unwrap_or_default());
+    }
+}
+
+/// Why a call to the model failed, in words he can act on.
+fn pick_api_error(status: reqwest::StatusCode, body: &str) -> (String, String) {
+    let msg = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(String::from))
+        .unwrap_or_default();
+    match status.as_u16() {
+        401 | 403 => ("key_rejected".into(), "Anthropic rejected spela's key.".into()),
+        402 => ("out_of_credit".into(), "The API credit is used up.".into()),
+        429 | 529 => ("busy".into(), "Anthropic is busy, try again in a minute.".into()),
+        400 if msg.to_lowercase().contains("credit") => {
+            ("out_of_credit".into(), "The API credit is used up.".into())
+        }
+        _ => ("api_error".into(), format!("Anthropic answered {status}: {msg}")),
+    }
+}
+
+/// One conversation with the model: send, and while it pauses (a long search turn), send
+/// its own reply back so it can finish. Returns the answer text and the dollars spent.
+async fn ask_for_pick(
+    key: &str,
+    system: &str,
+    user: &str,
+) -> Result<(String, f64), (String, String)> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(150))
+        .build()
+        .map_err(|e| ("api_error".to_string(), e.to_string()))?;
+    let mut messages = vec![json!({"role": "user", "content": user})];
+    let mut spent = 0.0;
+    for _ in 0..3 {
+        let resp = client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&pick::request_body(system, &messages))
+            .send()
+            .await
+            .map_err(|e| ("api_error".to_string(), format!("Could not reach Anthropic: {e}")))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(pick_api_error(status, &text));
+        }
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| ("api_error".to_string(), format!("Unreadable answer: {e}")))?;
+        spent += pick::cost_usd(&v["usage"]);
+        let content = v["content"].as_array().cloned().unwrap_or_default();
+        if v["stop_reason"] == "pause_turn" {
+            messages.push(json!({"role": "assistant", "content": content}));
+            continue;
+        }
+        return Ok((pick::reply_text(&content), spent));
+    }
+    Err(("api_error".into(), "The search ran too long.".into()))
+}
+
+/// `POST /pick/next` — one new pick, chosen from his taste profile and live web searches by
+/// Claude Haiku (the plan's API credit, key `SPELA_ANTHROPIC_API_KEY`), then checked here:
+/// it must resolve on TMDB and must not be seen, listed, recommended or offered before.
+/// Adds nothing to any list; the page offers that. Returns `{ok, pick, cost_usd}` where
+/// `pick` is the usual title-meta card (poster, year, genres, runtime, critic score,
+/// trailer) plus the model's `why` line, or `{ok:false, error, message}`.
+async fn handle_pick_next(State(state): State<SharedState>) -> Json<Value> {
+    let fail = |error: &str, message: &str| {
+        Json(json!({"ok": false, "error": error, "message": message}))
+    };
+    let Some(key) = std::env::var("SPELA_ANTHROPIC_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+    else {
+        return fail(
+            "no_key",
+            "spela has no Anthropic key yet (SPELA_ANTHROPIC_API_KEY on Darwin).",
+        );
+    };
+    let Some(profile_full) = dirs::home_dir()
+        .map(|h| h.join(".config/spela/taste_profile.md"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return fail("no_profile", "spela has no taste profile on this machine.");
+    };
+    let profile = pick::solo_profile(&profile_full);
+
+    let app = AppState::load(&state.state_dir);
+    let mut ctx = pick::PickContext {
+        today: chrono::Local::now().format("%Y-%m-%d").to_string(),
+        ..Default::default()
+    };
+    let mut seen_names: Vec<String> = Vec::new();
+    let mut ledger: Vec<&crate::state::WatchedEntry> = app.watched.iter().collect();
+    ledger.sort_by_key(|w| std::cmp::Reverse(w.watched_at));
+    for w in ledger {
+        let name = w.show.clone().unwrap_or_else(|| {
+            crate::search::clean_title_for_tmdb(&w.title)
+        });
+        if seen_names.iter().any(|n| pick::norm_title(n) == pick::norm_title(&name)) {
+            continue;
+        }
+        match w.rating {
+            Some(1) => ctx.loved.push(name.clone()),
+            Some(-1) => ctx.not_for_me.push(name.clone()),
+            _ => {}
+        }
+        if ctx.recent.len() < 25 {
+            ctx.recent.push(name.clone());
+        }
+        seen_names.push(name);
+    }
+    let mut exclude: Vec<String> = seen_names.clone();
+    if let Some(root) = dirs::home_dir()
+        .map(|h| h.join(".config/spela/watchlist.json"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    {
+        for key in ["movies", "series"] {
+            for e in root.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+                if let Some(t) = e.get("title").and_then(|v| v.as_str()) {
+                    exclude.push(t.to_string());
+                }
+            }
+        }
+    }
+    exclude.extend(crate::recommendations::load().picks.into_iter().map(|p| p.title));
+    exclude.extend(
+        load_picks_offered()
+            .iter()
+            .filter_map(|o| o["title"].as_str().map(String::from)),
+    );
+
+    let mut spent = 0.0;
+    for _attempt in 0..3 {
+        ctx.exclude = exclude.clone();
+        let (system, user) = pick::build_prompt(&profile, &ctx);
+        let (text, cost) = match ask_for_pick(&key, &system, &user).await {
+            Ok(r) => r,
+            Err((code, msg)) => return fail(&code, &msg),
+        };
+        spent += cost;
+        let Some(draft) = pick::extract_pick(&text) else {
+            return fail("no_pick", "The model gave no usable pick.");
+        };
+        let excluded: std::collections::HashSet<String> =
+            exclude.iter().map(|t| pick::norm_title(t)).collect();
+        if pick::is_excluded(&[&draft.title], &excluded) {
+            exclude.push(draft.title.clone());
+            continue;
+        }
+        let meta = state
+            .search_engine
+            .title_meta(&draft.title, draft.is_tv, false, None, None, draft.year)
+            .await;
+        let resolved = meta
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let resolved = resolved.as_str();
+        if meta.get("tmdb_id").is_none() || resolved.is_empty() {
+            // Not a title TMDB knows: a mis-remembered name. Try again without it.
+            exclude.push(draft.title.clone());
+            continue;
+        }
+        let imdb = meta
+            .get("imdb_id")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        if pick::is_excluded(&[resolved], &excluded) || app.has_seen(imdb.as_deref(), resolved) {
+            exclude.push(draft.title.clone());
+            exclude.push(resolved.to_string());
+            continue;
+        }
+        record_pick_offered(resolved, draft.is_tv);
+        let mut card = meta;
+        if let Some(obj) = card.as_object_mut() {
+            obj.insert("why".into(), json!(draft.why));
+            if let Some(ov) = obj.get("overview").and_then(|v| v.as_str()) {
+                let short: String = if ov.chars().count() > 260 {
+                    format!("{}…", ov.chars().take(257).collect::<String>().trim_end())
+                } else {
+                    ov.to_string()
+                };
+                obj.insert("overview".into(), json!(short));
+            }
+        }
+        tracing::info!(
+            "pick: offered {:?} (cost ${:.4}, {} attempt(s) used)",
+            resolved,
+            spent,
+            _attempt + 1
+        );
+        return Json(json!({"ok": true, "pick": card, "cost_usd": spent}));
+    }
+    fail(
+        "no_pick",
+        "Could not find a pick he has not seen, after three tries.",
+    )
 }
 
 /// `POST /watchlist` — add a title to the to-watch list from the UI (grow it

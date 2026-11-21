@@ -6,6 +6,7 @@ mod disk;
 mod following;
 mod hls_cache;
 mod library_origin;
+mod pick;
 mod podcast;
 mod recommendations;
 mod search;

@@ -891,6 +891,21 @@
     nav a:hover,.seg button:hover,.toast button:hover,.banner button:hover{
       transition-delay:0s!important}
   }
+/* "New pick" (2026-11-22): one title at a time, from his taste profile + live searches. */
+.pickbox{margin:.2rem .55rem .9rem}
+.pickbtn{border:1px solid rgba(255,255,255,.18);background:#2b3a67;color:#fff;border-radius:10px;padding:.6rem 1rem;font-weight:700;font-size:.95rem;cursor:pointer}
+.pickbtn:disabled{opacity:.6;cursor:default}
+.pickwait{margin-top:.6rem;color:var(--dim);font-size:.9rem}
+.pickcard{margin-top:.6rem;border-radius:14px;padding:1rem;background:#16161d;border:1px solid rgba(255,255,255,.08);background-size:cover;background-position:center 30%}
+.pickcard h3{margin:0 0 .15rem;font-size:1.2rem}
+.pickmeta{color:var(--dim);font-size:.85rem;margin-bottom:.5rem}
+.pickwhy{font-weight:600;margin:.4rem 0}
+.pickdesc{color:var(--dim);font-size:.9rem;margin:.3rem 0 .7rem}
+.pickacts{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.8rem}
+.pickacts button{border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:inherit;border-radius:9px;padding:.5rem .85rem;font-size:.9rem;cursor:pointer}
+.pickacts button.primary{background:#2b3a67}
+.pickacts button:disabled{opacity:.6;cursor:default}
+.pickcost{margin-top:.5rem;color:var(--dim);font-size:.72rem}
 /* To-Watch suggestions share the saved-list desktop width; phones stay single-column. */
 @media(min-width:641px){#towatchOut .recgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}}
 #towatchOut .recgrid>.foitem{min-width:0}
@@ -1697,6 +1712,67 @@ function loadToWatchMeta(item,isTV){
   if(toWatchMetaCache.size>=256) toWatchMetaCache.delete(toWatchMetaCache.keys().next().value);
   toWatchMetaCache.set(key,{at:Date.now(),promise}); pumpToWatchMeta(); return promise;
 }
+// "New pick": one title at a time, chosen by the server from his taste profile and live web
+// searches (POST /pick/next). It adds nothing to the list by itself; the card offers to.
+function pickMetaLine(m){
+  const bits=[];
+  if(m.year) bits.push(String(m.year));
+  if(m.media_type==="tv") bits.push("Series"+(m.seasons>1?" · "+m.seasons+" seasons":""));
+  else bits.push("Movie");
+  if(m.genres&&m.genres.length) bits.push(m.genres.slice(0,2).join(", "));
+  if(m.media_type!=="tv"&&m.runtime) bits.push(fmtRuntime(m.runtime));
+  if(m.rt!=null) bits.push("🍅 "+m.rt);
+  return bits.join(" · ");
+}
+function pickCard(m,cost,out){
+  const isTV=m.media_type==="tv";
+  const card=el("div",{className:"pickcard"});
+  const bg=(m.backdrop_url||m.poster_url||"").replace("/w1280/","/w780/");
+  if(bg){ const ps=posterSrc(bg); const img=new Image();
+    img.onload=()=>{ card.style.backgroundImage=`linear-gradient(90deg,rgba(15,15,20,.92),rgba(15,15,20,.72)),url('${ps}')`; };
+    img.src=ps; }
+  card.appendChild(el("h3",{textContent:m.title||""}));
+  card.appendChild(el("div",{className:"pickmeta",textContent:pickMetaLine(m)}));
+  if(m.why) card.appendChild(el("div",{className:"pickwhy",textContent:m.why}));
+  if(m.overview) card.appendChild(el("div",{className:"pickdesc",textContent:m.overview}));
+  if(m.trailer_key) card.appendChild(trailerBlock(m.trailer_key,m.title));
+  const acts=el("div",{className:"pickacts"});
+  const add=el("button",{className:"primary",textContent:"Add to To Watch"});
+  add.onclick=async()=>{ add.disabled=true;
+    const r=await api("/watchlist",{method:"POST",body:{title:m.title,type:isTV?"series":"movie"}}).catch(()=>null);
+    if(r&&r.ok){ add.textContent=r.added===false?"Already on the list":"Added ✓"; }
+    else{ add.disabled=false; toast("Couldn't add it"); } };
+  const play=el("button",{textContent:"Find sources"});
+  play.onclick=()=>{ const it={title:m.title,year:m.year,imdb_id:m.imdb_id,tmdb_id:m.tmdb_id,resolvedTV:isTV};
+    setMode(isTV?"tv":"movie"); const q=searchQueryFor(it);
+    $("#q").value=q; S.search.q=q; location.hash="#/search?q="+encodeURIComponent(q); runSearch(q); };
+  const seen=el("button",{textContent:"Seen it"});
+  seen.onclick=async()=>{ seen.disabled=true;
+    if(!await markWatched(m.title,m.imdb_id||"")){ seen.disabled=false; return; }
+    toast("Marked watched"); out.innerHTML=""; };
+  const next=el("button",{textContent:"Another"});
+  next.onclick=()=>runPick(out.__btn,out);
+  acts.append(add,play,seen,next);
+  card.appendChild(acts);
+  if(typeof cost==="number") card.appendChild(el("div",{className:"pickcost",textContent:"≈ "+(cost*100).toFixed(1)+"¢ to find"}));
+  return card;
+}
+async function runPick(btn,out){
+  btn.disabled=true; btn.textContent="Searching…";
+  out.innerHTML=""; out.appendChild(el("div",{className:"pickwait",textContent:"Reading your taste and searching the web. About half a minute."}));
+  let r; try{ r=await api("/pick/next",{method:"POST",body:{}}); }catch{ r={ok:false,message:"spela unreachable"}; }
+  btn.disabled=false; btn.textContent="✨ New pick";
+  out.innerHTML="";
+  if(!r||!r.ok){ out.appendChild(el("div",{className:"pickwait",textContent:(r&&r.message)||"No pick this time."})); return; }
+  out.appendChild(pickCard(r.pick,r.cost_usd,out));
+}
+function renderPickPanel(){
+  const box=el("div",{className:"pickbox"});
+  const btn=el("button",{className:"pickbtn",textContent:"✨ New pick"});
+  const out=el("div"); out.__btn=btn;
+  btn.onclick=()=>runPick(btn,out);
+  box.append(btn,out); return box;
+}
 async function renderToWatch(){
   const out=$("#towatchOut"); if(!out) return;
   out.innerHTML=`<div class="state">Loading…</div>`;
@@ -1719,6 +1795,7 @@ async function renderToWatch(){
   });
   out.innerHTML="";
   const wrap=el("div",{className:"detail"});
+  wrap.appendChild(renderPickPanel());
   const fc=el("div",{className:"following"}); wrap.appendChild(fc);
   // Slow schedule lookup must not hold back recommendations or artwork.
   following.then(fd=>{
