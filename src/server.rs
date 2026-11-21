@@ -648,6 +648,20 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         });
     }
 
+    // Daily score-cache refresh (2026-11-22): the To-Watch and Recommended lists now
+    // arrive with their scores attached from this cache, so keep it warm in the
+    // background instead of making the first visitor after a quiet spell wait.
+    {
+        let refresh_state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+            loop {
+                refresh_title_meta_cache(&refresh_state).await;
+                tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+            }
+        });
+    }
+
     // SEED UNTIL WATCHED (2026-09-09, Fredrik's rule). A finished download keeps
     // sharing — that is the decent default and it is what keeps thin swarms alive for
     // everyone else. What was never decided was seeding, forever, things nobody is
@@ -6742,6 +6756,10 @@ async fn handle_recommendations(State(state): State<SharedState>) -> Json<Value>
         .iter()
         .filter(|p| !app.has_seen(p.imdb_id.as_deref(), &p.title))
         .collect();
+    let mut picks = serde_json::to_value(&picks).unwrap_or_else(|_| json!([]));
+    if let Some(arr) = picks.as_array_mut() {
+        attach_cached_scores(arr, None, &load_title_meta_cache());
+    }
     Json(json!({
         "picks": picks,
         "generated_at": recs.generated_at,
@@ -8606,7 +8624,228 @@ async fn handle_watchlist(State(state): State<SharedState>) -> Json<Value> {
             }
         }
     }
+    let cache = load_title_meta_cache();
+    for (key, kind) in [("movies", "movie"), ("series", "tv")] {
+        if let Some(arr) = root.get_mut(key).and_then(|v| v.as_array_mut()) {
+            attach_cached_scores(arr, Some(kind), &cache);
+        }
+    }
     Json(root)
+}
+
+/// The `/title-meta` cache slot for a request. Shared by the handler and by the lists
+/// that attach cached scores before sending, so both always agree on the slot.
+///
+/// Collision-free: two same-title different-year titles (The Curse 2023 vs 1999) must NOT
+/// share a slot, so it keys on an id when known, else title + year. An `auto` request
+/// must not share a slot with a typed one, because the resolved kind is not known until
+/// after the lookup, and a wrong-kind hit is the bug that separation fixes.
+fn title_meta_cache_key(
+    kind: &str,
+    title: &str,
+    tmdb_id: Option<u64>,
+    imdb_id: Option<&str>,
+    year: Option<u32>,
+) -> String {
+    let id_key = tmdb_id
+        .map(|t| format!("t{t}"))
+        .or_else(|| imdb_id.map(|i| format!("i{i}")))
+        .unwrap_or_else(|| {
+            format!(
+                "{}:{}",
+                title.to_lowercase(),
+                year.map(|y| y.to_string()).unwrap_or_default()
+            )
+        });
+    format!("{kind}:{id_key}")
+}
+
+fn title_meta_cache_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config/spela/watchlist_meta.json"))
+}
+
+fn load_title_meta_cache() -> serde_json::Map<String, Value> {
+    title_meta_cache_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Put each entry's cached critic score into the list itself, so the page paints in its
+/// final order instead of asking for ~130 scores one by one and re-sorting as they
+/// arrive. Reads only the cache; a title with no cached score is left as it was.
+///
+/// The slot is derived exactly as the page derives its own request: kind from
+/// `default_kind` (the watchlist's own series/movies split) or else the entry's
+/// `media_type`, the entry's own ids, and its year. Writes `rt` (what the page sorts by)
+/// and `rt_score` (what the Recommended row prints at first paint).
+fn attach_cached_scores(
+    entries: &mut [Value],
+    default_kind: Option<&str>,
+    cache: &serde_json::Map<String, Value>,
+) {
+    for e in entries.iter_mut() {
+        let Some(obj) = e.as_object_mut() else { continue };
+        let title = obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let kind = default_kind.unwrap_or_else(|| {
+            if obj.get("media_type").and_then(|v| v.as_str()) == Some("tv") {
+                "tv"
+            } else {
+                "movie"
+            }
+        });
+        let tmdb_id = obj
+            .get("tmdb_id")
+            .and_then(|v| v.as_u64())
+            .filter(|v| *v > 0);
+        let imdb_id = obj
+            .get("imdb_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let year = obj.get("year").and_then(|v| match v {
+            Value::Number(n) => n.as_u64().map(|y| y as u32),
+            Value::String(s) => s.get(..4).unwrap_or(s.as_str()).parse::<u32>().ok(),
+            _ => None,
+        });
+        let key = title_meta_cache_key(kind, &title, tmdb_id, imdb_id.as_deref(), year);
+        let Some(rt) = cache
+            .get(&key)
+            .and_then(|h| h.get("data"))
+            .and_then(|d| d.get("rt"))
+            .and_then(|v| v.as_i64())
+        else {
+            continue;
+        };
+        obj.insert("rt".into(), json!(rt));
+        obj.insert("rt_score".into(), json!(rt));
+    }
+}
+
+/// Payload version of a `/title-meta` cache entry. BUMP whenever its response shape
+/// gains or changes a field (see the note in `handle_title_meta`).
+const TITLE_META_PAYLOAD_V: u64 = 6;
+
+/// Cache entries older than this are refreshed by the nightly job, ten days before the
+/// handler's own 30-day TTL would make a visitor wait for the lookup.
+const TITLE_META_REFRESH_AFTER_SECS: u64 = 20 * 24 * 3600;
+
+/// The request the page would send for one list entry, so the nightly job fills exactly
+/// the cache slot the page reads.
+fn title_meta_query(entry: &Value, kind: &str) -> std::collections::HashMap<String, String> {
+    let mut q = std::collections::HashMap::new();
+    let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    q.insert("title".into(), title.to_string());
+    if kind == "tv" {
+        q.insert("tv".into(), "1".into());
+    }
+    if let Some(t) = entry.get("tmdb_id").and_then(|v| v.as_u64()).filter(|v| *v > 0) {
+        q.insert("tmdb_id".into(), t.to_string());
+    }
+    if let Some(i) = entry
+        .get("imdb_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        q.insert("imdb_id".into(), i.to_string());
+    }
+    match entry.get("year") {
+        Some(Value::Number(n)) => {
+            q.insert("year".into(), n.to_string());
+        }
+        Some(Value::String(s)) if !s.is_empty() => {
+            q.insert("year".into(), s.clone());
+        }
+        _ => {}
+    }
+    q
+}
+
+/// Is the cached entry for this request missing, from an older payload shape, or past
+/// the refresh age?
+fn title_meta_needs_refresh(
+    cache: &serde_json::Map<String, Value>,
+    query: &std::collections::HashMap<String, String>,
+    kind: &str,
+    now: u64,
+) -> bool {
+    let key = title_meta_cache_key(
+        kind,
+        query.get("title").map(String::as_str).unwrap_or(""),
+        query.get("tmdb_id").and_then(|s| s.parse().ok()),
+        query.get("imdb_id").map(String::as_str),
+        query
+            .get("year")
+            .and_then(|s| s.get(..4).unwrap_or(s.as_str()).parse().ok()),
+    );
+    let Some(hit) = cache.get(&key) else {
+        return true;
+    };
+    let current = hit.get("_v").and_then(|v| v.as_u64()) == Some(TITLE_META_PAYLOAD_V);
+    let age_ok = hit
+        .get("_ts")
+        .and_then(|v| v.as_u64())
+        .is_some_and(|ts| now.saturating_sub(ts) < TITLE_META_REFRESH_AFTER_SECS);
+    !(current && age_ok)
+}
+
+/// Keep the score cache warm, so opening To Watch never waits for a lookup and the list
+/// arrives with its scores already in it. Runs once a day: every unwatched title on the
+/// watchlist and in Recommended whose entry is missing or older than 20 days is looked
+/// up again, one at a time, with a pause between lookups (TMDB and MDBList are shared
+/// with everything else on the key).
+async fn refresh_title_meta_cache(state: &SharedState) {
+    let mut wanted: Vec<(Value, &'static str)> = Vec::new();
+    if let Some(root) = dirs::home_dir()
+        .map(|h| h.join(".config/spela/watchlist.json"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    {
+        for (key, kind) in [("series", "tv"), ("movies", "movie")] {
+            for e in root.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+                if e.get("watched").and_then(|v| v.as_bool()) != Some(true) {
+                    wanted.push((e.clone(), kind));
+                }
+            }
+        }
+    }
+    let app = AppState::load(&state.state_dir);
+    for p in crate::recommendations::load().picks {
+        if !app.has_seen(p.imdb_id.as_deref(), &p.title) {
+            let kind = if p.media_type == "tv" { "tv" } else { "movie" };
+            wanted.push((serde_json::to_value(&p).unwrap_or(Value::Null), kind));
+        }
+    }
+    let cache = load_title_meta_cache();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut refreshed = 0usize;
+    for (entry, kind) in &wanted {
+        let query = title_meta_query(entry, kind);
+        if query.get("title").is_none_or(|t| t.is_empty())
+            || !title_meta_needs_refresh(&cache, &query, kind, now)
+        {
+            continue;
+        }
+        let _ = handle_title_meta(State(state.clone()), Query(query)).await;
+        refreshed += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    }
+    tracing::info!(
+        "title-meta refresh: {} of {} titles looked up again",
+        refreshed,
+        wanted.len()
+    );
 }
 
 /// `GET /title-meta?title=X&tv=1` — poster URL + release year for a watchlist
@@ -8643,20 +8882,7 @@ async fn handle_title_meta(
     }
     // Collision-free cache key: two same-title different-year titles (The Curse 2023 vs
     // 1999) must NOT share a slot. Key on an id when known, else title + year.
-    let id_key = tmdb_id
-        .map(|t| format!("t{t}"))
-        .or_else(|| imdb_id.clone().map(|i| format!("i{i}")))
-        .unwrap_or_else(|| {
-            format!(
-                "{}:{}",
-                title.to_lowercase(),
-                year.map(|y| y.to_string()).unwrap_or_default()
-            )
-        });
-    // An auto request must not share a slot with a typed one — the resolved kind is
-    // not known until after the lookup, and a wrong-kind hit is the bug this fixes.
-    let cache_key = format!(
-        "{}:{}",
+    let cache_key = title_meta_cache_key(
         if auto_kind {
             "auto"
         } else if is_tv {
@@ -8664,7 +8890,10 @@ async fn handle_title_meta(
         } else {
             "movie"
         },
-        id_key
+        &title,
+        tmdb_id,
+        imdb_id.as_deref(),
+        year,
     );
     let path = dirs::home_dir().map(|h| h.join(".config/spela/watchlist_meta.json"));
     let mut cache: serde_json::Map<String, Value> = path
@@ -8687,7 +8916,7 @@ async fn handle_title_meta(
     // with a bespoke `has_backdrop` check; versioning replaces it, so the NEXT field
     // added to `title_meta` costs one bumped integer instead of another one-off probe.
     // BUMP THIS whenever title_meta's response shape gains or changes a field.
-    const PAYLOAD_V: u64 = 6;
+    const PAYLOAD_V: u64 = TITLE_META_PAYLOAD_V;
     if let Some(hit) = cache.get(&cache_key) {
         let fresh = hit
             .get("_ts")
@@ -17870,5 +18099,99 @@ mod opening_progress_tests {
         ));
         assert!(!p.healthy(1_007_200_000, 0, 8_000_000, now + Duration::from_secs(7)));
         assert!(!p.healthy(1_007_200_000, 1_200_000, 0, now + Duration::from_secs(8)));
+    }
+}
+
+#[cfg(test)]
+mod title_meta_score_tests {
+    use super::*;
+
+    fn cache_with(key: &str, rt: i64, ts: u64, v: u64) -> serde_json::Map<String, Value> {
+        let mut m = serde_json::Map::new();
+        m.insert(key.into(), json!({"_ts": ts, "_v": v, "data": {"rt": rt}}));
+        m
+    }
+
+    /// Slots copied from the live cache on Darwin (2026-11-22): a title with no year and no
+    /// id, and an auto-kind lookup by IMDb id.
+    #[test]
+    fn cache_key_matches_the_slots_already_on_disk() {
+        assert_eq!(
+            title_meta_cache_key("movie", "5-25-77", None, None, None),
+            "movie:5-25-77:"
+        );
+        assert_eq!(
+            title_meta_cache_key("auto", "Scavengers Reign", None, Some("tt21056886"), None),
+            "auto:itt21056886"
+        );
+        assert_eq!(
+            title_meta_cache_key("tv", "The Curse", None, None, Some(2023)),
+            "tv:the curse:2023"
+        );
+        assert_eq!(
+            title_meta_cache_key("movie", "x", Some(5), Some("tt1"), Some(2000)),
+            "movie:t5",
+            "tmdb id wins over imdb id and title"
+        );
+    }
+
+    #[test]
+    fn a_cached_score_is_attached_to_the_entry_the_page_would_look_up() {
+        let cache = cache_with("movie:booksmart:", 91, 1, 6);
+        let mut movies = vec![json!({"title": "Booksmart", "source": "user"})];
+        attach_cached_scores(&mut movies, Some("movie"), &cache);
+        assert_eq!(movies[0]["rt"], 91);
+        assert_eq!(movies[0]["rt_score"], 91);
+    }
+
+    #[test]
+    fn the_kind_comes_from_the_list_or_from_media_type() {
+        let cache = cache_with("tv:the curse:2023", 93, 1, 6);
+        let mut picks = vec![json!({"title": "The Curse", "media_type": "tv", "year": 2023})];
+        attach_cached_scores(&mut picks, None, &cache);
+        assert_eq!(picks[0]["rt"], 93);
+        // The same title as a movie is a different slot and gets nothing.
+        let mut as_movie = vec![json!({"title": "The Curse", "media_type": "movie", "year": 2023})];
+        attach_cached_scores(&mut as_movie, None, &cache);
+        assert!(as_movie[0].get("rt").is_none());
+    }
+
+    /// A title with no cached score keeps whatever it had, so the page still shows the
+    /// saved score and looks the live one up itself.
+    #[test]
+    fn an_uncached_entry_is_left_untouched() {
+        let mut movies = vec![json!({"title": "Unknown Film", "rt": 70})];
+        attach_cached_scores(&mut movies, Some("movie"), &serde_json::Map::new());
+        assert_eq!(movies[0]["rt"], 70);
+        assert!(movies[0].get("rt_score").is_none());
+    }
+
+    #[test]
+    fn the_nightly_query_is_the_one_the_page_sends() {
+        let q = title_meta_query(
+            &json!({"title": "Dept. Q", "tmdb_id": 4, "imdb_id": " tt9 ", "year": "2025-01-01"}),
+            "tv",
+        );
+        assert_eq!(q["title"], "Dept. Q");
+        assert_eq!(q["tv"], "1");
+        assert_eq!(q["tmdb_id"], "4");
+        assert_eq!(q["imdb_id"], "tt9");
+        assert_eq!(q["year"], "2025-01-01");
+        let m = title_meta_query(&json!({"title": "Heathers"}), "movie");
+        assert!(!m.contains_key("tv"));
+    }
+
+    #[test]
+    fn refresh_wants_missing_old_and_old_shaped_entries_only() {
+        let day = 24 * 3600;
+        let now = 100 * day;
+        let q = title_meta_query(&json!({"title": "Booksmart"}), "movie");
+        let fresh = cache_with("movie:booksmart:", 91, now - 5 * day, 6);
+        assert!(!title_meta_needs_refresh(&fresh, &q, "movie", now));
+        let old = cache_with("movie:booksmart:", 91, now - 25 * day, 6);
+        assert!(title_meta_needs_refresh(&old, &q, "movie", now));
+        let old_shape = cache_with("movie:booksmart:", 91, now - day, 5);
+        assert!(title_meta_needs_refresh(&old_shape, &q, "movie", now));
+        assert!(title_meta_needs_refresh(&serde_json::Map::new(), &q, "movie", now));
     }
 }
