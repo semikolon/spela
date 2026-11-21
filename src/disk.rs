@@ -330,6 +330,94 @@ pub fn prune_to_fit(media_dir: &Path, active_title: &str, target_mb: u64) {
     }
 }
 
+/// Room, in MB, to make for ONE new play when its size is not known yet. A good
+/// 1080p episode is 1-3 GB, a lean 4K film 20-25 GB, and the ranker's "lean before
+/// fat" rule keeps picks under about 30 GB, so this is the largest ordinary pick.
+pub const DEFAULT_INCOMING_MB: u64 = 30 * 1024;
+
+/// An entry chosen to be deleted so that a new play fits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Eviction {
+    pub path: std::path::PathBuf,
+    /// Allocated bytes (sparse-aware) that deleting it frees.
+    pub bytes: u64,
+}
+
+/// How many MB must be freed so that the host filesystem keeps its safety floor AND
+/// has room for `incoming_mb`. Zero when there is already room.
+pub fn shortfall_mb(free_mb: u64, incoming_mb: u64) -> u64 {
+    (MIN_FS_FREE_MB + incoming_mb).saturating_sub(free_mb)
+}
+
+/// MB to free on this host for a play of `incoming_mb`, or `None` when the free
+/// space cannot be read (the floor is best-effort there, as in `check_space`).
+pub fn host_shortfall_mb(media_dir: &Path, incoming_mb: u64) -> Option<u64> {
+    fs_free_mb(media_dir).map(|free| shortfall_mb(free, incoming_mb))
+}
+
+/// 2026-11-22: choose what to delete so that a new play fits. The host-filesystem
+/// floor used to REFUSE the play ("17468MB free, <20480MB safety floor") while 55 GB
+/// of films nobody was watching sat in the cache, because only the 100 GB cap ever
+/// evicted. The cache shares its disk with the backup repositories, which grow, so
+/// the cap alone cannot keep the floor.
+///
+/// Ranking is age x size, largest first: an old large file frees the most room for the
+/// fewest deletions, and a fresh one or a small one goes last. Entries are added in
+/// rank order until their allocated bytes cover `need_bytes`, then it stops.
+///
+/// Never planned: the active title; anything modified within `min_age` (a download in
+/// flight, or one finished and not yet watched); symlinks (never followed out of the
+/// directory); loose files under 5 MB (subtitles, helpers). Pure: it deletes nothing.
+pub fn plan_free_space_eviction(
+    media_dir: &Path,
+    active_title: &str,
+    need_bytes: u64,
+    min_age: Duration,
+) -> Vec<Eviction> {
+    if need_bytes == 0 || !media_dir.exists() {
+        return Vec::new();
+    }
+    let now = SystemTime::now();
+    let entries = match std::fs::read_dir(media_dir) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+    let mut ranked: Vec<(u128, Eviction)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if title_matches_active(&name, active_title) {
+                return None;
+            }
+            if entry.file_type().ok()?.is_symlink() {
+                return None;
+            }
+            let age = now.duration_since(entry.metadata().ok()?.modified().ok()?).ok()?;
+            if age < min_age {
+                return None;
+            }
+            let bytes = dir_size(&path).ok()?;
+            if !path.is_dir() && bytes < 5 * 1024 * 1024 {
+                return None;
+            }
+            Some((age.as_secs() as u128 * bytes as u128, Eviction { path, bytes }))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+
+    let mut plan = Vec::new();
+    let mut covered = 0u64;
+    for (_, ev) in ranked {
+        if covered >= need_bytes {
+            break;
+        }
+        covered += ev.bytes;
+        plan.push(ev);
+    }
+    plan
+}
+
 /// Backward-compatible wrapper for the older cleanup test. New production code
 /// should use `prune_disk` so the active title can be protected explicitly.
 #[cfg(test)]
@@ -610,6 +698,123 @@ mod tests {
             "newer must be evicted when active is protected"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Create `name` with `size_mb` of real (non-sparse) bytes, back-dated `age_secs`.
+    fn aged_file(dir: &Path, name: &str, size_mb: usize, age_secs: u64) -> std::path::PathBuf {
+        let p = dir.join(name);
+        fs::write(&p, vec![1u8; size_mb * 1024 * 1024]).unwrap();
+        let mtime = SystemTime::now() - Duration::from_secs(age_secs);
+        filetime::set_file_mtime(&p, filetime::FileTime::from_system_time(mtime)).unwrap();
+        p
+    }
+
+    const DAY: u64 = 24 * 3600;
+    const MB: u64 = 1024 * 1024;
+
+    /// 2026-11-22: the floor used to REFUSE a play ("17468MB free, <20480MB") while 55 GB
+    /// of watched films sat in the cache. The plan must pick what to free by age AND size
+    /// together: an old big file goes before a fresh one or a small one.
+    #[test]
+    fn test_plan_free_space_picks_oldest_and_largest_first() {
+        let dir = tempdir("plan_oldest_largest");
+        let _small_old = aged_file(&dir, "a.mkv", 8, 5 * DAY); // score 5d x 8MB = 40
+        let _small_new = aged_file(&dir, "b.mkv", 8, DAY); // 1d x 8MB = 8
+        let big_mid = aged_file(&dir, "c.mkv", 20, 3 * DAY); // 3d x 20MB = 60
+
+        let plan = plan_free_space_eviction(&dir, "", 10 * MB, Duration::from_secs(3600));
+        assert_eq!(plan.len(), 1, "20 MB covers a 10 MB need: {plan:?}");
+        assert_eq!(plan[0].path, big_mid);
+        assert!(plan[0].bytes >= 20 * MB);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Keeps adding entries, in rank order, until the need is covered, and no further.
+    #[test]
+    fn test_plan_free_space_stops_once_need_is_covered() {
+        let dir = tempdir("plan_stops");
+        let first = aged_file(&dir, "a.mkv", 8, 5 * DAY); // 40
+        let second = aged_file(&dir, "c.mkv", 6, 4 * DAY); // 24
+        let _kept = aged_file(&dir, "b.mkv", 8, DAY); // 8
+
+        let plan = plan_free_space_eviction(&dir, "", 12 * MB, Duration::from_secs(3600));
+        let paths: Vec<_> = plan.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![first, second]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_plan_free_space_nothing_needed_plans_nothing() {
+        let dir = tempdir("plan_zero");
+        aged_file(&dir, "a.mkv", 8, 5 * DAY);
+        assert!(plan_free_space_eviction(&dir, "", 0, Duration::from_secs(3600)).is_empty());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A download in flight (or just finished and not yet watched) is newer than the
+    /// minimum age and is never planned, however large; the title being played is
+    /// protected at any age.
+    #[test]
+    fn test_plan_free_space_protects_recent_and_active() {
+        let dir = tempdir("plan_protect");
+        let fresh = aged_file(&dir, "Fresh.Download.mkv", 20, 60);
+        let active = aged_file(&dir, "The.Boys.S05E03.mkv", 20, 9 * DAY);
+        let old = aged_file(&dir, "Old.Movie.mkv", 6, 9 * DAY);
+
+        let plan = plan_free_space_eviction(
+            &dir,
+            "The Boys S05E03",
+            100 * MB,
+            Duration::from_secs(2 * 3600),
+        );
+        let paths: Vec<_> = plan.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![old], "only the old unprotected file may go");
+        assert!(fresh.exists() && active.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A symlink must never be followed out of the media dir, and tiny helper files
+    /// (subtitles) are not cache pressure.
+    #[test]
+    fn test_plan_free_space_skips_symlinks_and_tiny_files() {
+        let dir = tempdir("plan_symlink");
+        let outside = tempdir("plan_symlink_outside");
+        let target = aged_file(&outside, "Precious.mkv", 20, 9 * DAY);
+        std::os::unix::fs::symlink(&target, dir.join("link.mkv")).unwrap();
+        aged_file(&dir, "sub.srt", 1, 9 * DAY);
+
+        let plan = plan_free_space_eviction(&dir, "", 100 * MB, Duration::from_secs(3600));
+        assert!(plan.is_empty(), "got {plan:?}");
+        fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    /// A season-pack folder is one candidate, sized as the sum of its files.
+    #[test]
+    fn test_plan_free_space_counts_a_directory_as_one_entry() {
+        let dir = tempdir("plan_dir");
+        let pack = dir.join("Show.S01.2160p");
+        fs::create_dir(&pack).unwrap();
+        aged_file(&pack, "e1.mkv", 6, 5 * DAY);
+        aged_file(&pack, "e2.mkv", 6, 5 * DAY);
+        let old = SystemTime::now() - Duration::from_secs(5 * DAY);
+        filetime::set_file_mtime(&pack, filetime::FileTime::from_system_time(old)).unwrap();
+
+        let plan = plan_free_space_eviction(&dir, "", 100 * MB, Duration::from_secs(3600));
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].path, pack);
+        assert!(plan[0].bytes >= 12 * MB);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_shortfall_mb_is_floor_plus_incoming_minus_free() {
+        // 17468 MB free, 20480 floor, nothing incoming: 3012 MB short.
+        assert_eq!(shortfall_mb(17_468, 0), 3_012);
+        // The same disk, a 30 GB film coming: floor + 30720 - 17468.
+        assert_eq!(shortfall_mb(17_468, 30_720), 20_480 + 30_720 - 17_468);
+        // Plenty of room: nothing to free.
+        assert_eq!(shortfall_mb(500_000, 30_720), 0);
     }
 
     fn tempdir(name: &str) -> std::path::PathBuf {

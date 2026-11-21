@@ -82,6 +82,12 @@ over verbatim to ffmpeg workers and any future torrent backend.
   will trip the media cap before any real download. Use
   `metadata.blocks() * 512` everywhere disk usage is measured
   (`disk.rs::dir_size`, `Local Bypass` health checks).
+- The free-space floor evicts as well as refuses: before a play starts, and in the
+  5-minute sweep, `free_space_for_play` deletes the oldest and largest cache entries
+  (age × size) until the floor plus room for the new play is free. It stops the
+  owning torrents with `delete_files = true` first, since a file deleted under
+  librqbit stays allocated until the torrent releases it. The active title, the VLC
+  torrent and anything under 2 hours old are never taken.
 - Disk safety has two independent layers: spela's own media-dir cap
   (`MAX_MEDIA_MB`) protects spela from itself, and the host-filesystem
   free-space floor (`MIN_FS_FREE_MB`) protects the rest of the host from

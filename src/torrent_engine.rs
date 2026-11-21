@@ -524,6 +524,38 @@ impl TorrentEngine {
         })
     }
 
+    /// Ids of every torrent that has a file at or under `root` (a single file, or a
+    /// season-pack folder). The disk pruner asks this before it deletes `root`, because
+    /// librqbit keeps a deleted file's blocks allocated for as long as it holds the file
+    /// open: 2026-11-22, 55 GB of deleted films freed nothing until spela restarted.
+    /// Stopping the owner with `delete_files = true` releases them.
+    pub fn owners_under(&self, root: &Path) -> Vec<u32> {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let folders = self.output_folders();
+        self.session.with_torrents(|it| {
+            let mut ids = Vec::new();
+            for (id, t) in it {
+                let Some(meta) = t.metadata.load_full() else {
+                    continue;
+                };
+                let Some(folder) = folders.get(&id) else {
+                    continue;
+                };
+                let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+                let owns = meta
+                    .file_infos
+                    .iter()
+                    .any(|fi| folder.join(&fi.relative_filename).starts_with(&root));
+                if owns {
+                    if let Ok(sid) = shift_librqbit_id(id) {
+                        ids.push(sid);
+                    }
+                }
+            }
+            ids
+        })
+    }
+
     /// Un-pause a torrent we are about to stream from, and make sure the file we want
     /// is one it is actually fetching. A paused torrent serves whatever is already on
     /// disk and never fills the gaps, which reads as a stall rather than as a pause.

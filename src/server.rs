@@ -641,6 +641,9 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
                     disk::prune_to_fit(&media_dir, &active, disk::MAX_MEDIA_MB);
                 })
                 .await;
+                // Keep the host floor too (2026-11-22): the backup repositories
+                // growing on the same disk must not leave spela refusing plays.
+                free_space_for_play(&sweep_state, 0).await;
             }
         });
     }
@@ -1284,6 +1287,77 @@ fn maybe_resume_stream_on_boot(state: SharedState, prev: CurrentStream) {
     });
 }
 
+/// Minimum age of a cache entry before the free-space eviction may take it. A
+/// download in flight keeps changing its mtime, and one that just finished is
+/// probably about to be watched.
+const EVICT_MIN_AGE_SECS: u64 = 2 * 3600;
+
+/// Delete the oldest, largest cache entries until the host filesystem has its
+/// safety floor plus `incoming_mb` free, so a new play is made room for rather than
+/// refused (2026-11-22, Fredrik: "make it delete the oldest and largest media to fit
+/// anything new requested"). Best effort: whatever cannot be evicted (the title being
+/// cast, the VLC torrent, anything younger than `EVICT_MIN_AGE_SECS`) stays, and
+/// `check_space` then refuses as before.
+///
+/// Each victim's torrents are stopped with `delete_files = true` FIRST. Removing the
+/// file under librqbit leaves its blocks allocated while the torrent holds it open, so
+/// a bare `remove_file` freed nothing until the next restart.
+async fn free_space_for_play(state: &SharedState, incoming_mb: u64) {
+    let media_dir = resolve_media_dir(state);
+    let Some(short_mb) = disk::host_shortfall_mb(&media_dir, incoming_mb) else {
+        return;
+    };
+    if short_mb == 0 {
+        return;
+    }
+    let active = AppState::load(&state.state_dir)
+        .current
+        .map(|c| c.title)
+        .unwrap_or_default();
+    let plan = {
+        let (dir, title) = (media_dir.clone(), active);
+        tokio::task::spawn_blocking(move || {
+            disk::plan_free_space_eviction(
+                &dir,
+                &title,
+                short_mb * 1024 * 1024,
+                std::time::Duration::from_secs(EVICT_MIN_AGE_SECS),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
+    if plan.is_empty() {
+        tracing::warn!(
+            "free_space_for_play: {}MB short of floor+{}MB but nothing is evictable",
+            short_mb,
+            incoming_mb
+        );
+        return;
+    }
+    let protected = lock_recover(&state.vlc_torrents).clone();
+    for ev in plan {
+        let owners = state.torrent_engine.owners_under(&ev.path);
+        if owners.iter().any(|id| protected.contains(id)) {
+            tracing::info!("free_space_for_play: keeping {:?}, VLC is playing it", ev.path);
+            continue;
+        }
+        tracing::info!(
+            "free_space_for_play: evicting {:?} ({}MB, oldest-and-largest first) to fit a new play",
+            ev.path,
+            ev.bytes / (1024 * 1024)
+        );
+        for id in owners {
+            stop_torrent(state, id, true).await;
+        }
+        if ev.path.is_dir() {
+            let _ = std::fs::remove_dir_all(&ev.path);
+        } else if ev.path.exists() {
+            let _ = std::fs::remove_file(&ev.path);
+        }
+    }
+}
+
 /// Start a torrent and return `(torrent_id, http_url)` for `do_play` to wire
 /// into `CurrentStream.pid` + ffmpeg's input URL.
 /// At most one cap-enforcement prune per this window across ALL torrent-start
@@ -1319,6 +1393,9 @@ async fn start_torrent_for_play(
     if should_prune {
         let media_dir = resolve_media_dir(state);
         disk::prune_to_fit(&media_dir, "", disk::MAX_MEDIA_MB);
+        // 2026-11-22: make room for the new play instead of refusing it at the host
+        // floor. The size is unknown at this choke point, so room for an ordinary pick.
+        free_space_for_play(state, disk::DEFAULT_INCOMING_MB).await;
         if let Ok(Some(err)) = disk::check_space(&media_dir) {
             anyhow::bail!(err);
         }
