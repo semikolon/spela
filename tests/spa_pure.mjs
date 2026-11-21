@@ -553,6 +553,18 @@ eq(taste.applyTasteBoost({title:"Strong"},picks,false).tasteBoost,0,"same-named 
     const box={__tasteSince:Date.now()-(o.waited||0),__tasteDone:!!o.done,contains:()=>!!o.focused};
     settle(box); return {box,sorted,timers};
   };
+  // Live scores are remembered so the next visit paints in its final order.
+  const store={};
+  const ls={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=v;}};
+  const rt=new Function("localStorage","setTimeout","clearTimeout",
+    "const RT_CACHE_KEY='spela.liveScores.v1';let _rtCache=null,_rtSaveTimer=0;"+
+    ["rtCacheMap","withCachedRt","rememberRt"].map(extract).join("\n")+";return {withCachedRt,rememberRt};")(ls,fn=>{fn();return 1;},()=>{});
+  const stale={title:"Booksmart",rt:70};
+  eq(rt.withCachedRt({...stale}).rt,70,"no remembered score leaves the saved one");
+  rt.rememberRt({title:"Booksmart"},91);
+  eq(rt.withCachedRt({...stale}).rt,91,"a remembered live score replaces the saved one before sorting");
+  eq(JSON.parse(store["spela.liveScores.v1"]),{booksmart:91},"scores persist by lower-cased title");
+  eq(rt.withCachedRt({title:"BOOKSMART"}).rt,91,"title case does not matter");
   let r=build({}); eq([r.sorted.length,r.box.__tasteDone],[1,true],"idle list re-sorts once");
   r=build({active:2}); eq([r.sorted.length,r.timers.length,r.box.__tasteDone],[0,1,false],"lookups still arriving: wait, do not sort");
   r=build({queue:[1],waited:6000}); eq([r.sorted.length,r.box.__tasteDone],[1,true],"a lookup that never returns cannot hold the sort forever");

@@ -1645,8 +1645,31 @@ function settleTasteBox(box){
   if(userHasScrolled() || box.contains(document.activeElement)) return;
   sortTasteRows(box);
 }
+// Live scores are remembered in the browser, so the NEXT visit paints in its final
+// order and nothing has to move: a row's saved score is stale or missing for many
+// titles, and the live one only arrives after the list is drawn (2026-11-22, the
+// Recommended list kept re-ordering). The first visit still settles once.
+const RT_CACHE_KEY="spela.liveScores.v1";
+let _rtCache=null, _rtSaveTimer=0;
+function rtCacheMap(){
+  if(_rtCache) return _rtCache;
+  try{ _rtCache=JSON.parse(localStorage.getItem(RT_CACHE_KEY)||"{}")||{}; }catch{ _rtCache={}; }
+  return _rtCache;
+}
+function withCachedRt(item){
+  const v=rtCacheMap()[(item.title||"").toLowerCase()];
+  if(typeof v==="number") item.rt=v;
+  return item;
+}
+function rememberRt(item,rt){
+  const k=(item.title||"").toLowerCase(), m=rtCacheMap();
+  if(!k || m[k]===rt) return;
+  m[k]=rt;
+  clearTimeout(_rtSaveTimer);
+  _rtSaveTimer=setTimeout(()=>{ try{ localStorage.setItem(RT_CACHE_KEY,JSON.stringify(m)); }catch{} },1000);
+}
 function refreshTasteRow(row,item,rt){
-  if(typeof rt==="number") item.rt=rt;
+  if(typeof rt==="number"){ item.rt=rt; rememberRt(item,rt); }
   row.__sortItem=item;
   const box=row.parentElement;
   if(!box?.classList.contains("taste-sorted") || box.__tasteDone) return;
@@ -1681,7 +1704,7 @@ async function renderToWatch(){
   const following=api("/following").catch(()=>null);
   let d; try{ d=await api("/watchlist"); }catch(e){ out.innerHTML=`<div class="state"><div class="big">spela unreachable</div></div>`; return; }
   const rd=await recommendations, picks=(rd&&rd.picks)||[];
-  const mk=(arr,isTV)=>(arr||[]).filter(x=>!x.watched).map(x=>applyTasteBoost(x,picks,isTV)).sort(compareTasteItems).map(x=>{
+  const mk=(arr,isTV)=>(arr||[]).filter(x=>!x.watched).map(x=>applyTasteBoost(withCachedRt(x),picks,isTV)).sort(compareTasteItems).map(x=>{
     const r=el("button",{className:"src"});
     r.appendChild(el("span",{className:"q",textContent:x.title}));
     // year + real TMDB genre are filled in by enrichToWatchRow (the old hand-
@@ -2483,7 +2506,7 @@ function fillRecommended(container, items){
   if(!items.length){ container.classList.remove("on"); return; }
   container.appendChild(el("div",{className:"rlab",textContent:"Recommended for you"}));
   const list=el("div",{className:"folist recgrid taste-sorted"});
-  items.map(it=>applyTasteBoost(it,items,it.media_type==="tv")).sort(compareTasteItems).forEach(it=>list.appendChild(recItem(it)));
+  items.map(it=>applyTasteBoost(withCachedRt(it),items,it.media_type==="tv")).sort(compareTasteItems).forEach(it=>list.appendChild(recItem(it)));
   container.appendChild(list); container.classList.add("on");
 }
 function recItem(it){
