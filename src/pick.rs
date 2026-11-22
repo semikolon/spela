@@ -105,10 +105,7 @@ pub fn build_prompt(profile: &str, ctx: &PickContext) -> (String, String) {
         list("He loved (rated in the ledger)", &ctx.loved),
         list("He did not like (rated no)", &ctx.not_for_me),
         list("Watched most recently", &ctx.recent),
-        list(
-            "EXCLUDE, never offer these",
-            &ctx.exclude
-        ),
+        list("EXCLUDE, never offer these", &ctx.exclude),
     );
     (system, user)
 }
@@ -237,7 +234,9 @@ pub fn request_body(system: &str, messages: &[Value]) -> Value {
 pub fn norm_title(t: &str) -> String {
     let t = t.trim();
     let t = match t.rfind('(') {
-        Some(i) if t.ends_with(')') && t[i + 1..t.len() - 1].chars().all(|c| c.is_ascii_digit()) => {
+        Some(i)
+            if t.ends_with(')') && t[i + 1..t.len() - 1].chars().all(|c| c.is_ascii_digit()) =>
+        {
             &t[..i]
         }
         _ => t,
@@ -269,7 +268,10 @@ mod tests {
         assert!(s.contains("preamble line"));
         assert!(s.contains("HOW he chooses"));
         assert!(s.contains("Babylon Berlin lane"));
-        assert!(!s.contains("Patrik"), "co-viewer sections never leave the machine");
+        assert!(
+            !s.contains("Patrik"),
+            "co-viewer sections never leave the machine"
+        );
         assert!(!s.contains("David"));
         assert!(!s.contains("storage notes"));
     }
@@ -299,12 +301,16 @@ mod tests {
         assert_eq!(p.title, "Dept. Q");
         assert!(p.is_tv);
         assert_eq!(p.year, Some(2025));
-        assert!(p.why.contains("{nordic}"), "braces inside a string do not end the object");
+        assert!(
+            p.why.contains("{nordic}"),
+            "braces inside a string do not end the object"
+        );
     }
 
     #[test]
     fn a_year_given_as_text_and_a_missing_type_are_read() {
-        let p = extract_pick("{\"title\": \"Pillion\", \"year\": \"2025\", \"why\": \"x\"}").unwrap();
+        let p =
+            extract_pick("{\"title\": \"Pillion\", \"year\": \"2025\", \"why\": \"x\"}").unwrap();
         assert_eq!(p.year, Some(2025));
         assert!(!p.is_tv, "no media_type means a film");
     }
@@ -313,9 +319,15 @@ mod tests {
     fn titles_compare_without_case_punctuation_or_a_trailing_year() {
         assert_eq!(norm_title("Dept. Q"), norm_title("dept q (2025)"));
         assert_ne!(norm_title("The Curse"), norm_title("The Curse 2"));
-        let ex: std::collections::HashSet<String> = ["Heathers", "Dept. Q"].iter().map(|t| norm_title(t)).collect();
+        let ex: std::collections::HashSet<String> = ["Heathers", "Dept. Q"]
+            .iter()
+            .map(|t| norm_title(t))
+            .collect();
         assert!(is_excluded(&["HEATHERS"], &ex));
-        assert!(is_excluded(&["Something Else", "Dept Q (2025)"], &ex), "either name may match");
+        assert!(
+            is_excluded(&["Something Else", "Dept Q (2025)"], &ex),
+            "either name may match"
+        );
         assert!(!is_excluded(&["Pillion"], &ex));
         assert!(!is_excluded(&[""], &ex), "an empty title never matches");
     }
@@ -354,6 +366,9 @@ mod tests {
         assert_eq!(body["model"], "claude-haiku-5-5");
         assert_eq!(body["tools"][0]["max_uses"], MAX_SEARCHES);
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        assert!(body.get("temperature").is_none(), "Haiku 5.5 rejects sampling settings");
+        assert!(
+            body.get("temperature").is_none(),
+            "Haiku 5.5 rejects sampling settings"
+        );
     }
 }

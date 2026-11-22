@@ -105,7 +105,12 @@ fn fs_free_mb(path: &Path) -> Option<u64> {
     Some(available_kb / 1024)
 }
 
-/// Smart Disk Hygiene: age-based prune of media_dir entries.
+/// Smart Disk Hygiene: age-based prune of media_dir entries, as a PLAN.
+///
+/// 2026-11-22: this used to delete as it walked. Deleting a file librqbit still holds
+/// open frees nothing until the next restart (the 30 GB film that stayed allocated), so
+/// the age and cap pruners now only CHOOSE what goes; the server stops each victim's
+/// torrent first and then deletes (`server::prune_media`). Pure: it deletes nothing.
 ///
 /// - Active title: NEVER touched (contains match). If `active_title` is empty,
 ///   NOTHING is protected via title match — use an explicit non-empty sentinel
@@ -120,15 +125,16 @@ fn fs_free_mb(path: &Path) -> Option<u64> {
 /// - Top-level single-file releases: treated as completed once present (no
 ///   `.spela_done` marker exists for files), so the 7-day grace applies.
 /// - Partial / in-progress directories: deleted after 24h of inactivity.
-pub fn prune_disk(media_dir: &Path, active_title: &str) {
+pub fn plan_age_prune(media_dir: &Path, active_title: &str) -> Vec<Eviction> {
+    let mut plan = Vec::new();
     if !media_dir.exists() {
-        return;
+        return plan;
     }
     let now = SystemTime::now();
 
     let entries = match std::fs::read_dir(media_dir) {
         Ok(e) => e,
-        Err(_) => return,
+        Err(_) => return plan,
     };
 
     for entry in entries.flatten() {
@@ -195,18 +201,26 @@ pub fn prune_disk(media_dir: &Path, active_title: &str) {
                     "file"
                 }
             );
-            if is_dir {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
+            let bytes = dir_size(&path).unwrap_or(0);
+            plan.push(Eviction { path, bytes });
         }
+    }
+    plan
+}
+
+/// Delete one planned entry from disk. The caller has already released any torrent
+/// that holds it open (`server::prune_media`).
+pub fn delete_entry(path: &Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else if path.exists() {
+        let _ = std::fs::remove_file(path);
     }
 }
 
-/// Self-healing cap enforcement: run age-based `prune_disk` first, then if
-/// `media_dir` is still over `target_mb`, evict the oldest entries (LRU by
-/// mtime) until under cap, always skipping the currently-active title.
+/// Self-healing cap enforcement, as a PLAN: the age-based plan first, then, if
+/// `media_dir` would still be over `target_mb`, the oldest entries (LRU by mtime) until
+/// it is under, always skipping the currently-active title. Pure: it deletes nothing.
 ///
 /// This turns `MAX_MEDIA_MB` from a REFUSAL wall into a SELF-MAINTAINING
 /// upper bound: instead of `spela play` failing with "~/media/ is 13GB > 10GB
@@ -219,44 +233,44 @@ pub fn prune_disk(media_dir: &Path, active_title: &str) {
 /// because (a) top-level files were ignored and (b) the recent episodes
 /// were under the 24h/7d age thresholds. LRU pressure eviction breaks both
 /// of those stalemates.
-pub fn prune_to_fit(media_dir: &Path, active_title: &str, target_mb: u64) {
+pub fn plan_cap_prune(media_dir: &Path, active_title: &str, target_mb: u64) -> Vec<Eviction> {
     if !media_dir.exists() {
-        return;
+        return Vec::new();
     }
     // Phase 1: age-based cleanup (fast, removes obviously stale entries).
-    prune_disk(media_dir, active_title);
+    let mut plan = plan_age_prune(media_dir, active_title);
 
-    // Phase 2: if still over target, LRU-evict.
+    // Phase 2: if still over target after phase 1, LRU-evict.
     //
-    // Apr 30, 2026 (M2 perf): pre-fix this re-read + re-sorted on every
-    // iteration → O(N² log N) for N entries. Now collects+sorts once,
-    // iterates the sorted list evicting until under cap, with dir_size
-    // recheck per eviction (the recheck is cheap; the read_dir+sort were
-    // the costly steps). Trade-off: candidates added DURING the eviction
-    // loop aren't seen this pass — fine because prune_to_fit is best-effort
-    // and runs on every do_play.
+    // Apr 30, 2026 (M2 perf): collects+sorts once and walks the sorted list. The
+    // 2026-11-22 plan form cannot re-measure the directory after each deletion (nothing
+    // is deleted yet), so it subtracts each planned entry's allocated bytes instead.
     let initial_mb = match dir_size(media_dir) {
         Ok(bytes) => bytes / (1024 * 1024),
-        Err(_) => return,
+        Err(_) => return plan,
     };
-    if initial_mb <= target_mb {
-        return;
+    let mut remaining_mb =
+        initial_mb.saturating_sub(plan.iter().map(|e| e.bytes).sum::<u64>() / (1024 * 1024));
+    if remaining_mb <= target_mb {
+        return plan;
     }
 
     let entries_iter = match std::fs::read_dir(media_dir) {
         Ok(e) => e,
-        Err(_) => return,
+        Err(_) => return plan,
     };
+    let already: std::collections::HashSet<std::path::PathBuf> =
+        plan.iter().map(|e| e.path.clone()).collect();
     let mut candidates: Vec<(SystemTime, std::path::PathBuf)> = entries_iter
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            if title_matches_active(&name, active_title) {
+            if title_matches_active(&name, active_title) || already.contains(&path) {
                 return None;
             }
             // M9 (Apr 30): refuse to evict symlinks — same defense as
-            // prune_disk, prevents escape from media_dir.
+            // the age plan, prevents escape from media_dir.
             if let Ok(ft) = entry.file_type() {
                 if ft.is_symlink() {
                     return None;
@@ -279,21 +293,17 @@ pub fn prune_to_fit(media_dir: &Path, active_title: &str, target_mb: u64) {
     if candidates.is_empty() {
         tracing::warn!(
             "prune_to_fit: media_dir {}MB > target {}MB but no prunable entries left",
-            initial_mb,
+            remaining_mb,
             target_mb
         );
-        return;
+        return plan;
     }
     candidates.sort_by_key(|(t, _)| *t);
 
     // Evict oldest-first until under cap or candidates exhausted.
     for (mtime, path) in candidates {
-        let current_mb = match dir_size(media_dir) {
-            Ok(bytes) => bytes / (1024 * 1024),
-            Err(_) => return,
-        };
-        if current_mb <= target_mb {
-            return;
+        if remaining_mb <= target_mb {
+            return plan;
         }
         let age_h = SystemTime::now()
             .duration_since(mtime)
@@ -310,23 +320,35 @@ pub fn prune_to_fit(media_dir: &Path, active_title: &str, target_mb: u64) {
             age_h,
             target_mb
         );
-        if path.is_dir() {
-            let _ = std::fs::remove_dir_all(&path);
-        } else {
-            let _ = std::fs::remove_file(&path);
-        }
+        let bytes = dir_size(&path).unwrap_or(0);
+        remaining_mb = remaining_mb.saturating_sub(bytes / (1024 * 1024));
+        plan.push(Eviction { path, bytes });
     }
 
-    // After exhausting candidates, re-check and warn if still over.
-    if let Ok(bytes) = dir_size(media_dir) {
-        let final_mb = bytes / (1024 * 1024);
-        if final_mb > target_mb {
-            tracing::warn!(
-                "prune_to_fit: exhausted candidates with media_dir at {}MB > target {}MB",
-                final_mb,
-                target_mb
-            );
-        }
+    if remaining_mb > target_mb {
+        tracing::warn!(
+            "prune_to_fit: exhausted candidates with media_dir at {}MB > target {}MB",
+            remaining_mb,
+            target_mb
+        );
+    }
+    plan
+}
+
+/// Test-only executors: delete what the plan chose, with no torrent to release. The
+/// production path is `server::prune_media`, which stops each victim's torrent first;
+/// these are not compiled into it, so nothing can delete without that step again.
+#[cfg(test)]
+fn prune_disk(media_dir: &Path, active_title: &str) {
+    for ev in plan_age_prune(media_dir, active_title) {
+        delete_entry(&ev.path);
+    }
+}
+
+#[cfg(test)]
+fn prune_to_fit(media_dir: &Path, active_title: &str, target_mb: u64) {
+    for ev in plan_cap_prune(media_dir, active_title, target_mb) {
+        delete_entry(&ev.path);
     }
 }
 
@@ -393,7 +415,9 @@ pub fn plan_free_space_eviction(
             if entry.file_type().ok()?.is_symlink() {
                 return None;
             }
-            let age = now.duration_since(entry.metadata().ok()?.modified().ok()?).ok()?;
+            let age = now
+                .duration_since(entry.metadata().ok()?.modified().ok()?)
+                .ok()?;
             if age < min_age {
                 return None;
             }
@@ -401,7 +425,10 @@ pub fn plan_free_space_eviction(
             if !path.is_dir() && bytes < 5 * 1024 * 1024 {
                 return None;
             }
-            Some((age.as_secs() as u128 * bytes as u128, Eviction { path, bytes }))
+            Some((
+                age.as_secs() as u128 * bytes as u128,
+                Eviction { path, bytes },
+            ))
         })
         .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
@@ -697,6 +724,46 @@ mod tests {
             !newer.exists(),
             "newer must be evicted when active is protected"
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 2026-11-22: the pruners used to delete as they walked, under a torrent that still
+    /// held the file open, so the space stayed taken until a restart. They now only CHOOSE;
+    /// the server releases the torrent and deletes. Pin that choosing deletes nothing.
+    #[test]
+    fn test_cap_plan_chooses_but_deletes_nothing() {
+        let dir = tempdir("cap_plan_deletes_nothing");
+        let old = dir.join("Old.mkv");
+        fs::write(&old, vec![1u8; 6 * 1024 * 1024]).unwrap();
+        let ten_days_ago = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+        filetime::set_file_mtime(&old, filetime::FileTime::from_system_time(ten_days_ago)).unwrap();
+
+        let plan = plan_cap_prune(&dir, "nothing-matches", 1);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].path, old);
+        assert!(plan[0].bytes >= 6 * 1024 * 1024);
+        assert!(old.exists(), "a plan must not delete anything");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An entry the age plan already chose must not be counted twice, and its bytes must
+    /// count toward the cap: 6 MB old (age plan) + 6 MB + 6 MB fresh = 18 MB, cap 12 MB.
+    /// The age plan frees 6, leaving 12 = under the cap, so no LRU eviction follows.
+    #[test]
+    fn test_cap_plan_counts_age_plan_bytes_once() {
+        let dir = tempdir("cap_plan_counts_once");
+        let old = aged_file(&dir, "Old.mkv", 6, 10 * 24 * 3600);
+        let mid = aged_file(&dir, "Mid.mkv", 6, 1800);
+        let new = aged_file(&dir, "New.mkv", 6, 60);
+
+        let plan = plan_cap_prune(&dir, "nothing-matches", 12);
+        let paths: Vec<_> = plan.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![old],
+            "only the aged entry; the cap is met without LRU"
+        );
+        assert!(mid.exists() && new.exists());
         fs::remove_dir_all(&dir).ok();
     }
 

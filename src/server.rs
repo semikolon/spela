@@ -633,15 +633,11 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
             tick.tick().await; // consume the immediate first tick; startup already prunes on first play
             loop {
                 tick.tick().await;
-                let media_dir = resolve_media_dir(&sweep_state);
                 let active = AppState::load(&sweep_state.state_dir)
                     .current
                     .map(|c| c.title)
                     .unwrap_or_default();
-                let _ = tokio::task::spawn_blocking(move || {
-                    disk::prune_to_fit(&media_dir, &active, disk::MAX_MEDIA_MB);
-                })
-                .await;
+                prune_media(&sweep_state, &active, true).await;
                 // Keep the host floor too (2026-11-22): the backup repositories
                 // growing on the same disk must not leave spela refusing plays.
                 free_space_for_play(&sweep_state, 0).await;
@@ -1351,27 +1347,51 @@ async fn free_space_for_play(state: &SharedState, incoming_mb: u64) {
         );
         return;
     }
+    release_and_delete(state, plan, "free_space_for_play").await;
+}
+
+/// Delete each planned entry the way that actually frees its space: stop the torrents
+/// that hold it open (`delete_files = true`) FIRST, then remove what is left. A bare
+/// `remove_file` under librqbit frees nothing until the next restart. A torrent VLC is
+/// playing is kept. Every deletion in this file goes through here.
+async fn release_and_delete(state: &SharedState, plan: Vec<disk::Eviction>, why: &str) {
     let protected = lock_recover(&state.vlc_torrents).clone();
     for ev in plan {
         let owners = state.torrent_engine.owners_under(&ev.path);
         if owners.iter().any(|id| protected.contains(id)) {
-            tracing::info!("free_space_for_play: keeping {:?}, VLC is playing it", ev.path);
+            tracing::info!("{}: keeping {:?}, VLC is playing it", why, ev.path);
             continue;
         }
         tracing::info!(
-            "free_space_for_play: evicting {:?} ({}MB, oldest-and-largest first) to fit a new play",
+            "{}: evicting {:?} ({}MB) and releasing {} torrent(s)",
+            why,
             ev.path,
-            ev.bytes / (1024 * 1024)
+            ev.bytes / (1024 * 1024),
+            owners.len()
         );
         for id in owners {
             stop_torrent(state, id, true).await;
         }
-        if ev.path.is_dir() {
-            let _ = std::fs::remove_dir_all(&ev.path);
-        } else if ev.path.exists() {
-            let _ = std::fs::remove_file(&ev.path);
-        }
+        disk::delete_entry(&ev.path);
     }
+}
+
+/// Age cleanup, plus the 100 GB cap when `enforce_cap`, with each victim's torrent
+/// released first. The one entry point for both pruners (2026-11-22: they used to delete
+/// under a torrent that held the file open, so the space stayed taken until a restart).
+async fn prune_media(state: &SharedState, active_title: &str, enforce_cap: bool) {
+    let media_dir = resolve_media_dir(state);
+    let title = active_title.to_string();
+    let plan = tokio::task::spawn_blocking(move || {
+        if enforce_cap {
+            disk::plan_cap_prune(&media_dir, &title, disk::MAX_MEDIA_MB)
+        } else {
+            disk::plan_age_prune(&media_dir, &title)
+        }
+    })
+    .await
+    .unwrap_or_default();
+    release_and_delete(state, plan, "prune_media").await;
 }
 
 /// Start a torrent and return `(torrent_id, http_url)` for `do_play` to wire
@@ -1408,7 +1428,7 @@ async fn start_torrent_for_play(
     };
     if should_prune {
         let media_dir = resolve_media_dir(state);
-        disk::prune_to_fit(&media_dir, "", disk::MAX_MEDIA_MB);
+        prune_media(state, "", true).await;
         // 2026-11-22: make room for the new play instead of refusing it at the host
         // floor. The size is unknown at this choke point, so room for an ordinary pick.
         free_space_for_play(state, disk::DEFAULT_INCOMING_MB).await;
@@ -3097,7 +3117,7 @@ async fn do_play(
     // self-maintaining upper bound instead of a hard refusal wall. The
     // active title is always protected. See `disk::prune_to_fit` for the
     // full rationale + Apr 15 2026 incident context.
-    disk::prune_to_fit(&media_dir, &title, disk::MAX_MEDIA_MB);
+    prune_media(state, &title, true).await;
 
     // Local Bypass System: Check if the movie already exists on disk.
     //
@@ -3457,7 +3477,7 @@ async fn do_play(
                 progress_gate_secs
             );
             stop_torrent(state, pid, false).await;
-            disk::prune_disk(&media_dir, ""); // Clean up any dead attempt
+            prune_media(state, "", false).await; // Clean up any dead attempt
             return source_error(format!(
                 "Torrent has no active seeds (0% after {}s)",
                 progress_gate_secs
@@ -3668,7 +3688,7 @@ async fn do_play(
                 Ok(Err(e)) => {
                     tracing::warn!("Torrent codec detection failed: {}", e);
                     stop_torrent(state, pid, false).await;
-                    disk::prune_disk(&media_dir, "");
+                    prune_media(state, "", false).await;
                     return source_error(format!("Torrent probe failed before playback: {}", e));
                 }
                 Err(_) => {
@@ -3677,7 +3697,7 @@ async fn do_play(
                         torrent_codec_detect_timeout_secs
                     );
                     stop_torrent(state, pid, false).await;
-                    disk::prune_disk(&media_dir, "");
+                    prune_media(state, "", false).await;
                     return source_error(format!(
                         "Torrent probe timed out after {}s before playback.",
                         torrent_codec_detect_timeout_secs
@@ -8688,7 +8708,9 @@ fn attach_cached_scores(
     cache: &serde_json::Map<String, Value>,
 ) {
     for e in entries.iter_mut() {
-        let Some(obj) = e.as_object_mut() else { continue };
+        let Some(obj) = e.as_object_mut() else {
+            continue;
+        };
         let title = obj
             .get("title")
             .and_then(|v| v.as_str())
@@ -8754,7 +8776,11 @@ fn title_meta_query(entry: &Value, kind: &str) -> std::collections::HashMap<Stri
     if kind == "tv" {
         q.insert("tv".into(), "1".into());
     }
-    if let Some(t) = entry.get("tmdb_id").and_then(|v| v.as_u64()).filter(|v| *v > 0) {
+    if let Some(t) = entry
+        .get("tmdb_id")
+        .and_then(|v| v.as_u64())
+        .filter(|v| *v > 0)
+    {
         q.insert("tmdb_id".into(), t.to_string());
     }
     if let Some(i) = entry
@@ -8818,7 +8844,12 @@ async fn refresh_title_meta_cache(state: &SharedState) {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
     {
         for (key, kind) in [("series", "tv"), ("movies", "movie")] {
-            for e in root.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+            for e in root
+                .get(key)
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
                 if e.get("watched").and_then(|v| v.as_bool()) != Some(true) {
                     wanted.push((e.clone(), kind));
                 }
@@ -9050,13 +9081,22 @@ fn pick_api_error(status: reqwest::StatusCode, body: &str) -> (String, String) {
         .and_then(|v| v["error"]["message"].as_str().map(String::from))
         .unwrap_or_default();
     match status.as_u16() {
-        401 | 403 => ("key_rejected".into(), "Anthropic rejected spela's key.".into()),
+        401 | 403 => (
+            "key_rejected".into(),
+            "Anthropic rejected spela's key.".into(),
+        ),
         402 => ("out_of_credit".into(), "The API credit is used up.".into()),
-        429 | 529 => ("busy".into(), "Anthropic is busy, try again in a minute.".into()),
+        429 | 529 => (
+            "busy".into(),
+            "Anthropic is busy, try again in a minute.".into(),
+        ),
         400 if msg.to_lowercase().contains("credit") => {
             ("out_of_credit".into(), "The API credit is used up.".into())
         }
-        _ => ("api_error".into(), format!("Anthropic answered {status}: {msg}")),
+        _ => (
+            "api_error".into(),
+            format!("Anthropic answered {status}: {msg}"),
+        ),
     }
 }
 
@@ -9081,7 +9121,12 @@ async fn ask_for_pick(
             .json(&pick::request_body(system, &messages))
             .send()
             .await
-            .map_err(|e| ("api_error".to_string(), format!("Could not reach Anthropic: {e}")))?;
+            .map_err(|e| {
+                (
+                    "api_error".to_string(),
+                    format!("Could not reach Anthropic: {e}"),
+                )
+            })?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -9107,9 +9152,8 @@ async fn ask_for_pick(
 /// `pick` is the usual title-meta card (poster, year, genres, runtime, critic score,
 /// trailer) plus the model's `why` line, or `{ok:false, error, message}`.
 async fn handle_pick_next(State(state): State<SharedState>) -> Json<Value> {
-    let fail = |error: &str, message: &str| {
-        Json(json!({"ok": false, "error": error, "message": message}))
-    };
+    let fail =
+        |error: &str, message: &str| Json(json!({"ok": false, "error": error, "message": message}));
     let Some(key) = std::env::var("SPELA_ANTHROPIC_API_KEY")
         .ok()
         .filter(|k| !k.trim().is_empty())
@@ -9137,10 +9181,14 @@ async fn handle_pick_next(State(state): State<SharedState>) -> Json<Value> {
     let mut ledger: Vec<&crate::state::WatchedEntry> = app.watched.iter().collect();
     ledger.sort_by_key(|w| std::cmp::Reverse(w.watched_at));
     for w in ledger {
-        let name = w.show.clone().unwrap_or_else(|| {
-            crate::search::clean_title_for_tmdb(&w.title)
-        });
-        if seen_names.iter().any(|n| pick::norm_title(n) == pick::norm_title(&name)) {
+        let name = w
+            .show
+            .clone()
+            .unwrap_or_else(|| crate::search::clean_title_for_tmdb(&w.title));
+        if seen_names
+            .iter()
+            .any(|n| pick::norm_title(n) == pick::norm_title(&name))
+        {
             continue;
         }
         match w.rating {
@@ -9160,14 +9208,24 @@ async fn handle_pick_next(State(state): State<SharedState>) -> Json<Value> {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
     {
         for key in ["movies", "series"] {
-            for e in root.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+            for e in root
+                .get(key)
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
                 if let Some(t) = e.get("title").and_then(|v| v.as_str()) {
                     exclude.push(t.to_string());
                 }
             }
         }
     }
-    exclude.extend(crate::recommendations::load().picks.into_iter().map(|p| p.title));
+    exclude.extend(
+        crate::recommendations::load()
+            .picks
+            .into_iter()
+            .map(|p| p.title),
+    );
     exclude.extend(
         load_picks_offered()
             .iter()
@@ -18380,7 +18438,10 @@ mod title_meta_score_tests {
         assert_eq!(movies[0]["rt"], 91);
         assert_eq!(movies[0]["rt_score"], 91);
         assert_eq!(movies[0]["meta"]["rt"], 91);
-        assert!(movies[0]["meta"].get("overview").is_none(), "the synopsis stays server-side");
+        assert!(
+            movies[0]["meta"].get("overview").is_none(),
+            "the synopsis stays server-side"
+        );
     }
 
     #[test]
@@ -18431,6 +18492,11 @@ mod title_meta_score_tests {
         assert!(title_meta_needs_refresh(&old, &q, "movie", now));
         let old_shape = cache_with("movie:booksmart:", 91, now - day, 5);
         assert!(title_meta_needs_refresh(&old_shape, &q, "movie", now));
-        assert!(title_meta_needs_refresh(&serde_json::Map::new(), &q, "movie", now));
+        assert!(title_meta_needs_refresh(
+            &serde_json::Map::new(),
+            &q,
+            "movie",
+            now
+        ));
     }
 }
