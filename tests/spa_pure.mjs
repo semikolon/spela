@@ -584,6 +584,11 @@ eq(taste.applyTasteBoost({title:"Strong"},picks,false).tasteBoost,0,"same-named 
   await new Promise(resolve=>setTimeout(resolve,0));
   eq(calls.length,7,"queued rows load without waiting to scroll");
   pending.splice(0).forEach(resolve=>resolve({rt:95})); await Promise.all(jobs);
+  // A row the server already sent with its card asks for nothing.
+  const before=calls.length;
+  const card={rt:91,poster_url:"p"};
+  eq(await loader({title:"Booksmart",meta:card},false),card,"a row with its card attached uses it");
+  eq(calls.length,before,"a row with its card attached makes no request");
 }
 console.log(failed === 0 ? "ALL PASS" : `${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

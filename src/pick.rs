@@ -80,7 +80,8 @@ for lists in his lanes, check the candidate's critic score, and decide. Prefer a
 released or premiering in the last twelve months that clears his critics bar; if nothing \
 recent fits him, an older acclaimed title he has not seen is fine. Vary the lane from \
 what he was offered before. Never offer anything on his exclusion list, even under \
-another title. Do not pick a sequel to something he has not seen.
+another title, and treat every title his profile names as watched, loved or disliked as \
+seen: the exclusion list is the ledger, and the profile holds more than the ledger does. Do not pick a sequel to something he has not seen.
 
 Answer with exactly one JSON object and nothing after it:
 {\"title\": \"<exact title as released>\", \"media_type\": \"movie\" or \"tv\", \

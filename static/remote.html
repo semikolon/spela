@@ -1701,6 +1701,9 @@ function pumpToWatchMeta(){
   }
 }
 function loadToWatchMeta(item,isTV){
+  // The server attaches the cached card to list entries it has one for, so such a row
+  // needs no request of its own (2026-11-22). Only titles with no cache entry yet ask.
+  if(item && item.meta) return Promise.resolve(item.meta);
   const key=titleMetaQS(item,isTV), old=toWatchMetaCache.get(key);
   if(old && Date.now()-old.at<300000) return old.promise;
   const promise=new Promise(resolve=>{

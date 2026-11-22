@@ -8679,8 +8679,9 @@ fn load_title_meta_cache() -> serde_json::Map<String, Value> {
 ///
 /// The slot is derived exactly as the page derives its own request: kind from
 /// `default_kind` (the watchlist's own series/movies split) or else the entry's
-/// `media_type`, the entry's own ids, and its year. Writes `rt` (what the page sorts by)
-/// and `rt_score` (what the Recommended row prints at first paint).
+/// `media_type`, the entry's own ids, and its year. Writes `rt` (what the page sorts by),
+/// `rt_score` (what the Recommended row prints at first paint) and `meta` (the cached
+/// poster, year, genres, runtime and the rest, so the row asks for nothing more).
 fn attach_cached_scores(
     entries: &mut [Value],
     default_kind: Option<&str>,
@@ -8718,12 +8719,17 @@ fn attach_cached_scores(
             _ => None,
         });
         let key = title_meta_cache_key(kind, &title, tmdb_id, imdb_id.as_deref(), year);
-        let Some(rt) = cache
-            .get(&key)
-            .and_then(|h| h.get("data"))
-            .and_then(|d| d.get("rt"))
-            .and_then(|v| v.as_i64())
-        else {
+        let Some(data) = cache.get(&key).and_then(|h| h.get("data")) else {
+            continue;
+        };
+        // The whole cached card, minus the long synopsis the rows never show, so a row
+        // needs no lookup of its own for its poster, year, genres or runtime.
+        let mut meta = data.clone();
+        if let Some(m) = meta.as_object_mut() {
+            m.remove("overview");
+        }
+        obj.insert("meta".into(), meta);
+        let Some(rt) = data.get("rt").and_then(|v| v.as_i64()) else {
             continue;
         };
         obj.insert("rt".into(), json!(rt));
@@ -18336,7 +18342,10 @@ mod title_meta_score_tests {
 
     fn cache_with(key: &str, rt: i64, ts: u64, v: u64) -> serde_json::Map<String, Value> {
         let mut m = serde_json::Map::new();
-        m.insert(key.into(), json!({"_ts": ts, "_v": v, "data": {"rt": rt}}));
+        m.insert(
+            key.into(),
+            json!({"_ts": ts, "_v": v, "data": {"rt": rt, "overview": "long synopsis", "poster_url": "p"}}),
+        );
         m
     }
 
@@ -18370,6 +18379,8 @@ mod title_meta_score_tests {
         attach_cached_scores(&mut movies, Some("movie"), &cache);
         assert_eq!(movies[0]["rt"], 91);
         assert_eq!(movies[0]["rt_score"], 91);
+        assert_eq!(movies[0]["meta"]["rt"], 91);
+        assert!(movies[0]["meta"].get("overview").is_none(), "the synopsis stays server-side");
     }
 
     #[test]
