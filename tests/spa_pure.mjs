@@ -202,8 +202,12 @@ const mkPoll = (answer, S, onRender) =>
     { id: 4, quality: "1080p", size: "1.76 GB", partial_pct: 100 },
     { id: 5, quality: "1080p", size: "1.76 GB", partial_pct: 100 },
   ];
-  eq(offer(film), { id: 4, isBest: false, what: "1080p · 1.76 GB", best: "1080p · 7.35 GB" },
-     "a smaller complete copy is offered by name, next to what the best source is");
+  eq(offer(film), { id: 4, isBest: false, playsInstead: true, what: "1080p · 1.76 GB", best: "1080p · 7.35 GB" },
+     "a complete copy at the best source's resolution is what ▶ plays (2026-11-27)");
+  eq(offer([{ id: 1, quality: "2160p", size: "20 GB" }, film[2]]).playsInstead, false,
+     "a 1080p on disk does not replace a 4K pick; it stays a button");
+  eq(offer([film[0], { ...film[2], dub: ["RU"] }]).playsInstead, false,
+     "a dub on disk never replaces the pick");
   eq(offer([{ id: 1, quality: "2160p", size: "20 GB", partial_pct: 100 }, film[2]]).isBest, true,
      "when the best source is the one on disk, there is nothing to choose");
   eq(offer([film[0], film[1]]), null, "a partial download is not a copy on disk");
@@ -211,7 +215,7 @@ const mkPoll = (answer, S, onRender) =>
   eq(offer([]), null, "an empty list must not throw");
   eq(offer(null), null, "a missing list must not throw");
   eq(offer([{ id: 1 }, { id: 2, partial_pct: 100 }]),
-     { id: 2, isBest: false, what: "", best: "" },
+     { id: 2, isBest: false, playsInstead: false, what: "", best: "" },
      "missing quality and size leave the labels empty rather than 'undefined'");
 }
 

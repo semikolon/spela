@@ -192,6 +192,11 @@ browser during a real walk. The first needs a device that misbehaves on demand, 
 two need one play from a phone.
 
 **Decided 3 October: best picture stays the lean, and a copy on disk is always shown.**
+- **Superseded in part 2026-11-27 (Fredrik: "fix this so it's instant if it has the file"):**
+  ▶ now plays a complete copy on disk when it has the best source's resolution and is not a
+  cam, dub or other film (`playPickId` in `remote.html`). A lower-resolution copy on disk
+  (1080p against a 4K pick) is still only offered as a button. Anchor: Restore Point (2023),
+  ▶ took an 11.7 GB 18-seed BDRip, walked through dead sources, while a 2.6 GB 1080p sat on disk.
 - A zero-seed result is tried in its ranked position and that stands. It follows the
   2026-09-06 rule that seeds prefer and never exclude, and one of the two "zero seed"
   sources in the 3 October run delivered and played.

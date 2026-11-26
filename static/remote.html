@@ -2169,8 +2169,9 @@ function posterCard({poster,title,year,cta,onPlay,sources,onMarkWatched,rtTitle,
     // previously only visible after opening "More sources". When it is not the source
     // ▶ would play, it is a button: it starts at once, and the choice is the viewer's.
     const disk=onDiskOffer(sources);
-    if(disk && disk.isBest){
-      body.appendChild(el("div",{className:"ondisk",textContent:"✓ On disk · starts at once"}));
+    if(disk && (disk.isBest||disk.playsInstead)){
+      body.appendChild(el("div",{className:"ondisk",textContent:disk.isBest?"✓ On disk · starts at once"
+        :`✓ On disk: ${disk.what} · ▶ plays it at once`}));
     }else if(disk){
       const d=el("button",{className:"ondisk",textContent:`✓ On disk: ${disk.what} · play this copy`});
       d.title=`A complete copy is already downloaded and starts at once. ▶ plays the best source instead (${disk.best}).`;
@@ -2240,18 +2241,27 @@ function posterCard({poster,title,year,cta,onPlay,sources,onMarkWatched,rtTitle,
   }
   return c;
 }
-/* Is a COMPLETE copy of this title already on disk, and is it the one ▶ would play?
+/* Is a COMPLETE copy of this title already on disk, and does ▶ play it?
    `results` is the ranked list (best first); the best-ranked complete copy is the one
-   offered. Play best stays best picture: a smaller copy on disk never replaces the pick
-   silently, it is shown and left to the viewer. Returns null when nothing complete is
-   on disk. */
+   offered. ▶ plays it instead of the best source when it has the SAME resolution and is
+   not a marked result (cam, dub, other film): a 1080p that starts at once beats a 1080p
+   that downloads first (Fredrik, 2026-11-27). A copy on disk at a LOWER resolution than
+   the best (1080p against 4K) is offered as a button and left to the viewer.
+   `playsInstead` says ▶ takes it; `isBest` that it is the best source anyway. */
 function onDiskOffer(results){
   const list=results||[];
   const i=list.findIndex(r=>r && typeof r.partial_pct==="number" && r.partial_pct>=100);
   if(i<0) return null;
   const r=list[i], best=list[0]||{};
   const label=x=>[x.quality,x.size].filter(Boolean).join(" · ");
-  return {id:r.id, isBest:i===0, what:label(r), best:label(best)};
+  const marked=!!(r.cam || r.other_year!=null || r.dub);
+  const playsInstead=i>0 && !marked && !!r.quality && r.quality===best.quality;
+  return {id:r.id, isBest:i===0, playsInstead, what:label(r), best:label(best)};
+}
+/* The result ▶ plays: the copy on disk when onDiskOffer says so, else the best. */
+function playPickId(results){
+  const d=onDiskOffer(results);
+  return (d && (d.isBest||d.playsInstead)) ? d.id : (results&&results[0]&&results[0].id);
 }
 const codec=t=>/(\bx265\b|\bh\.?\s?265\b|hevc)/i.test(t||"")?"HEVC"
   :/(\bx264\b|\bh\.?\s?264\b|avc)/i.test(t||"")?"H.264":"—";
@@ -3002,7 +3012,7 @@ async function runSearch(q){
     epName: se&&se.name?se.name:undefined,
     cta:"Play best source", sources:res,
     // No ▶ when the best source is marked: the card says there is no release yet.
-    onPlay:noReleaseNotice(res)?undefined:()=>doPlay({result_id:res[0].id}, card),
+    onPlay:noReleaseNotice(res)?undefined:()=>doPlay({result_id:playPickId(res)}, card),
     onMarkWatched:()=>markWatched(show.title||res[0].title, show.imdb_id),
     rtTitle:show.title||res[0].title, followBtn:fb, airInfo,
     // Just-aired episode → its swarm is still forming, so low/0 seed counts are
@@ -3324,12 +3334,12 @@ async function fastPlay(query, isTV, poster){
   if(notYet){ showPlayError(query,poster,notYet,null); return; }
   if(!first){ showPlayError(query,poster,"No playable sources for “"+esc(query)+"”.",()=>fastPlay(query,isTV,poster)); return; }
   const meta={title:(d.show&&d.show.title)||query, poster_url:poster||(d.show&&d.show.poster_url)||""};
-  doPlay({result_id:first.id, ...meta}, null);
+  doPlay({result_id:playPickId(d.results), ...meta}, null);
   // Fast-play never shows the search card, so a complete copy on disk that is NOT the
   // best source would go unmentioned while the best one downloads. Say so, with the
   // way to take it. Tapping it starts a new play, which cancels the one in flight.
   const disk=onDiskOffer(d.results);
-  if(disk && !disk.isBest){
+  if(disk && !disk.isBest && !disk.playsInstead){
     toastAction(`On disk: ${disk.what}`, "Play that copy", ()=>doPlay({result_id:disk.id, ...meta}, null));
   }
 }
