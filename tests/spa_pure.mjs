@@ -235,6 +235,11 @@ const mkPoll = (answer, S, onRender) =>
                 { id: 3, quality: "1080p", size: "2.2 GB", seeds: 9 }];
   eq((P.smallerSource(flat, 1, new Set(), false) || {}).id, 3,
      "at the lowest resolution listed: a file under 60 % of the size, not a near-twin");
+  const W = new Function(extract("isMarked") + extract("withResult") + "\nreturn withResult;")();
+  eq(W({ result_id: 1, allow_marked: true, title: "P" }, { id: 5 }), { result_id: 5, title: "P" },
+     "a move onto an unmarked source drops allow_marked");
+  eq(W({ result_id: 1 }, { id: 4, dub: ["ES"] }), { result_id: 4, allow_marked: true },
+     "a move onto a marked source carries it");
 }
 
 // --- onDiskOffer: a complete copy on disk is stated on the card ----------------------

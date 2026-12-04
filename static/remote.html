@@ -3258,11 +3258,8 @@ async function requestPlay(body){
 
 async function castViaPlay(spec, retry){
   beginWarming(spec.label, spec.poster);
-  // The server walks the sources itself; the offer steps down from the one asked for.
-  const results=(S.search.data&&S.search.data.results)||[];
-  S.now.walk = spec.resultId!=null ? {kind:"cast", gen:(S.playGen||0)+1, shot:results.slice(), cur:spec.resultId,
-    tried:new Set([...(spec.tried||[]), spec.resultId]), since:Date.now(),
-    allowMarked:isMarked(results.find(x=>x.id===spec.resultId)), spec, retry} : null;
+  S.now.walk = jobWalk(spec.resultId, spec.tried,
+    (cand, tried) => castViaPlay({...spec, body:withResult(spec.body, cand), resultId:cand.id, tried}, retry));
   const body={...spec.body, target:"chromecast", cast_name:S.target.name};
   let r;
   try{ r=await requestPlay(body); }
@@ -3347,7 +3344,7 @@ function smallerSource(shot, curId, tried, allowMarked){
 // The offer on screen right now, or null.
 function smallerCopyOffer(now){
   const w = S.now.walk; if(!w || !S.now.warming || w.jumpTo!=null) return null;
-  if(w.kind==="vlc" ? w.gen!==S.vlcGen : w.gen!==S.playGen) return null;
+  if(w.kind==="vlc" ? w.gen!==S.vlcGen : w.gen!==S.playGen) return null;   // "job": Chromecast, phone
   if((now||Date.now()) - w.since < SMALLER_COPY_AFTER_MS) return null;
   return smallerSource(w.shot, w.cur, w.tried, w.allowMarked);
 }
@@ -3366,11 +3363,27 @@ function stepDownTo(cand){
     if(S.now.vlcWake) S.now.vlcWake();
     return;
   }
-  // Chromecast: a new play job supersedes the one warming, on the server too.
+  // Chromecast and phone: a new play job supersedes the one warming, on the server too.
   toast("Trying a smaller copy: " + sourceShort(cand));
-  const body = {...w.spec.body, result_id:cand.id};
-  if(isMarked(cand)) body.allow_marked = true; else delete body.allow_marked;
-  castViaPlay({...w.spec, body, resultId:cand.id, tried:[...w.tried]}, w.retry);
+  w.restart(cand, [...w.tried]);
+}
+// The walk for a play the server runs as a job (Chromecast, the phone's in-browser
+// player). The server walks the sources itself; the offer steps down from the one
+// asked for, and `restart` starts the new job. Null without a search result (a
+// library play), which has no list to step down in.
+function jobWalk(resultId, tried, restart){
+  if(resultId==null) return null;
+  const results = (S.search.data && S.search.data.results) || [];
+  return {kind:"job", gen:(S.playGen||0)+1, shot:results.slice(), cur:resultId,
+    tried:new Set([...(tried||[]), resultId]), since:Date.now(),
+    allowMarked:isMarked(results.find(x => x.id===resultId)), restart};
+}
+// A play body moved onto another source: its id, and `allow_marked` only when that
+// source is marked (a tap on a marked row is the one way to play one).
+function withResult(body, cand){
+  const b = {...body, result_id:cand.id};
+  if(isMarked(cand)) b.allow_marked = true; else delete b.allow_marked;
+  return b;
 }
 // The next source the VLC rotation may try after `id` went dead, or null. It never moves
 // onto a marked result by itself; a rotation that STARTED on one was asked for one. Mirrors
@@ -3457,11 +3470,13 @@ async function doRendererPlay(opts,cardForSources){
    Chromium lazy-loads a CDN-pinned hls.js. The <video> element IS the
    transport (native controls = scrub/seek/fullscreen). Single backend
    stream → switching target moves it (R-1). */
-async function doPhoneDirect(opts,cardForSources,label){
+async function doPhoneDirect(opts,cardForSources,label,tried){
   const old=$("#phvid"); if(old){ old.pause(); old.remove(); }   // fresh play → rebuild player
   // Live warmup screen (shared with chromecast/library) covers the ~10-15s
   // transcode-warmup await; on success we build the in-page <video>.
   beginWarming(label||opts.title||"Playing",opts.poster_url);
+  S.now.walk = jobWalk(opts.result_id, tried,
+    (cand, t) => doPhoneDirect(withResult(opts, cand), cardForSources, label, t));
   let r;
   try{ r=await requestPlay({...opts,target:"vlc"}); }
   catch{ showPlayError(label||opts.title,opts.poster_url,"spela unreachable",()=>doPhoneDirect(opts,cardForSources,label)); return; }

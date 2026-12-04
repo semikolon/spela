@@ -324,8 +324,6 @@ The structural cure for the lifetime-history gap (see § Watch tracker for why i
   missing codec metadata alone must not penalize an otherwise comparable source.
 - Audit detached `prefetch_ends` / `prefetch_at` cancellation and repeated invocation
   under stalled swarms; `startup_buffer` itself is bounded and cancels reads on return.
-- The smaller-copy offer covers VLC and Chromecast plays; the phone's in-browser play
-  (`doPhoneDirect`) has none yet. Same `S.now.walk` shape; needs its own supersede.
 - A source the wait leaves (rotation or smaller copy) keeps downloading until the next
   `/stream` reaps it. Harmless while the swarm, not the line, is the limit; measure
   before adding an endpoint that pauses it.
