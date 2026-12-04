@@ -103,6 +103,17 @@ pub struct ShowInfo {
     /// picker grabbed (The Last Viking 2026-07-03).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_language: Option<String>,
+    /// Every language TMDB says is spoken in the title (`spoken_languages`, plus
+    /// `languages` for a series). Read by `original_audio_language`, which may
+    /// promote one of them to `original_language`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spoken_languages: Vec<String>,
+    /// What TMDB gave as `original_language`, kept only when the releases showed
+    /// that the original audio is labelled by another of the title's spoken
+    /// languages and `original_language` was replaced by it. Pachinko: `en`
+    /// here, `ko` above. VLC is asked for this language second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_original_language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seasons: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -996,6 +1007,8 @@ impl SearchEngine {
             imdb_id: imdb_id.clone(),
             title: detail["name"].as_str().unwrap_or("Unknown").into(),
             original_language: detail["original_language"].as_str().map(String::from),
+            spoken_languages: tmdb_spoken_languages(&detail),
+            tmdb_original_language: None,
             seasons: detail["number_of_seasons"].as_u64().map(|n| n as u32),
             status: detail["status"].as_str().map(String::from),
             latest_episode: extract_episode(&detail["last_episode_to_air"]),
@@ -1090,6 +1103,7 @@ impl SearchEngine {
             )
             .await?
         };
+        show_info.adopt_original_audio_language(&results);
         if results.iter().any(|r| !r.plays_only_by_hand()) {
             unaired = false;
         }
@@ -1142,11 +1156,13 @@ impl SearchEngine {
             .or_else(|| detail["imdb_id"].as_str())
             .map(String::from);
 
-        let show_info = ShowInfo {
+        let mut show_info = ShowInfo {
             tmdb_id,
             imdb_id: imdb_id.clone(),
             title: detail["title"].as_str().unwrap_or("Unknown").into(),
             original_language: detail["original_language"].as_str().map(String::from),
+            spoken_languages: tmdb_spoken_languages(&detail),
+            tmdb_original_language: None,
             seasons: None,
             status: None,
             latest_episode: None,
@@ -1188,6 +1204,7 @@ impl SearchEngine {
             self.torrentio_streams(&imdb_id, &show_info, None, None)
                 .await?
         };
+        show_info.adopt_original_audio_language(&results);
         Ok(SearchResult {
             query: query.into(),
             show: Some(show_info),
@@ -1354,11 +1371,15 @@ impl SearchEngine {
                 r.other_year = release_year_mismatch(&r.title, show_title, year);
             }
         }
+        // The language the original audio is labelled by, when the releases show
+        // it is not TMDB's `original_language` (Pachinko). The caller repeats this
+        // on the same list to update the show; here it decides what is a dub.
+        let audio = original_audio_language(original_language, &show.spoken_languages, &results);
         rank_results_mut_opts(
             &mut results,
             RankOpts {
                 transcoding: true,
-                original_language,
+                original_language: audio.as_deref().or(original_language),
                 pref: QualityPref::Auto,
                 runtime_min,
             },
@@ -1461,7 +1482,8 @@ impl SearchEngine {
             let today = sthlm_today();
             let show: ShowInfo = serde_json::from_value(json!({
                 "tmdb_id": tmdb_id, "title": name, "imdb_id": imdb,
-                "original_language": d["original_language"]
+                "original_language": d["original_language"],
+                "spoken_languages": tmdb_spoken_languages(&d)
             }))
             .ok()?;
             let mut available = HashMap::new();
@@ -3399,6 +3421,143 @@ fn language_fit_of(
                 .map(|l| l.to_ascii_uppercase())
                 .collect()
         }),
+    }
+}
+
+/// The languages TMDB says are spoken in a title: `spoken_languages` (films and
+/// series) and `languages` (series only), lower case, first mention kept.
+pub(crate) fn tmdb_spoken_languages(detail: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let codes = detail["spoken_languages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l["iso_639_1"].as_str())
+        .chain(
+            detail["languages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str()),
+        );
+    for code in codes {
+        let code = code.to_ascii_lowercase();
+        if !code.is_empty() && !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    out
+}
+
+/// The audio languages one release names: as audio in its names, by a
+/// three-letter code, or by a Torrentio flag the names do not explain as a
+/// subtitle language. The same reading `language_fit_of` makes.
+fn audio_languages_named(r: &TorrentResult) -> Vec<String> {
+    let mut scan = LanguageScan::default();
+    scan.read(&r.title);
+    scan.read(&r.torrent_title);
+    let subtitle_only = |l: &str| scan.subs.contains(&l) && !scan.audio.contains(&l);
+    let mut out: Vec<String> = scan
+        .audio
+        .iter()
+        .chain(&scan.weak)
+        .map(|l| l.to_string())
+        .chain(
+            r.languages
+                .iter()
+                .filter(|t| {
+                    !matches!(
+                        t.as_str(),
+                        "dubbed" | "multi-audio" | "dual-audio" | "multi-subs"
+                    ) && !subtitle_only(t)
+                })
+                .cloned(),
+        )
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Fewer releases than this decide nothing about a title's audio language.
+const MIN_RELEASES_FOR_AUDIO_LANGUAGE: usize = 6;
+
+/// The language a title's ORIGINAL audio is labelled by, when it is not TMDB's
+/// `original_language`. `None` leaves TMDB's answer standing.
+///
+/// 2026-12-04 anchor: Pachinko is an American production spoken mostly in
+/// Korean, with Japanese and English. TMDB gives `original_language: en`, so
+/// every release labelled Korean, Apple's original mix, was marked `KO dub` and
+/// sank below thin English-labelled sources, and VLC was asked for English: the
+/// Rutracker copy carries a Russian dub (default) and the Korean original, no
+/// English, so VLC played Russian. The release list knows better: the
+/// episode's 49 releases on Torrentio named Korean 31 times and English 3 times.
+///
+/// A spoken language replaces the original when all three hold:
+///
+///   - TMDB lists it among the title's spoken languages, so a language a dub
+///     tracker floods the list with is never a candidate unless it is spoken in
+///     the title (Shōgun: half its releases name Russian, which is not spoken);
+///   - at least half of the releases name it as audio;
+///   - more releases name it than name TMDB's original language. Squid Game
+///     lists English as spoken and many releases name English (the dub), but
+///     more name Korean, which is already its original (a rough count of its
+///     first 40 listed: Korean 35, English 26).
+///
+/// Measured on the recorded lists (2026-12-04, the tests below): Pachinko
+/// fires (Korean 31 of 49). Tenet does not: Russian and Ukrainian are spoken
+/// in it and a Russian tracker lists many copies, 40 of 374. Shōgun does not,
+/// although Russian is named by 146 of its 263 releases: Russian is not spoken
+/// in it, which is the guard that matters most.
+pub(crate) fn original_audio_language(
+    tmdb_original: Option<&str>,
+    spoken: &[String],
+    results: &[TorrentResult],
+) -> Option<String> {
+    let orig = tmdb_original?.to_ascii_lowercase();
+    if results.len() < MIN_RELEASES_FOR_AUDIO_LANGUAGE {
+        return None;
+    }
+    let named: Vec<Vec<String>> = results.iter().map(audio_languages_named).collect();
+    let count = |l: &str| {
+        named
+            .iter()
+            .filter(|n| n.iter().any(|x| same_language(x, l)))
+            .count()
+    };
+    let orig_count = count(&orig);
+    spoken
+        .iter()
+        .map(|l| l.to_ascii_lowercase())
+        .filter(|l| !same_language(l, &orig))
+        .map(|l| {
+            let c = count(&l);
+            (l, c)
+        })
+        .filter(|(_, c)| c * 2 >= results.len() && *c > orig_count)
+        .max_by_key(|(_, c)| *c)
+        .map(|(l, _)| l)
+}
+
+impl ShowInfo {
+    /// Replace `original_language` with the language the releases show the
+    /// original audio is labelled by, keeping TMDB's in `tmdb_original_language`.
+    /// Everything downstream reads `original_language`: which releases are dubs,
+    /// which track VLC and the transcoder pick.
+    pub(crate) fn adopt_original_audio_language(&mut self, results: &[TorrentResult]) {
+        if let Some(l) = original_audio_language(
+            self.original_language.as_deref(),
+            &self.spoken_languages,
+            results,
+        ) {
+            tracing::info!(
+                title = %self.title,
+                tmdb = ?self.original_language,
+                audio = %l,
+                "original audio is labelled by another spoken language"
+            );
+            self.tmdb_original_language = self.original_language.replace(l);
+        }
     }
 }
 
@@ -5550,6 +5709,117 @@ mod tests {
                 top(&r, 5)
             );
         }
+    }
+
+    /// Torrentio's lists for Pachinko S01E02, Tenet and Shōgun S01E01, recorded
+    /// from the live API on 2026-12-04, hashes removed. The spoken languages
+    /// beside them are TMDB's for each title, read the same day.
+    const F_TORRENTIO_PACHINKO_S01E02: &str =
+        include_str!("../tests/fixtures/torrentio/pachinko_s01e02.json");
+    const F_TORRENTIO_TENET: &str = include_str!("../tests/fixtures/torrentio/tenet_2020.json");
+    const F_TORRENTIO_SHOGUN_S01E01: &str =
+        include_str!("../tests/fixtures/torrentio/shogun_s01e01.json");
+
+    fn spoken(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|c| c.to_string()).collect()
+    }
+    /// How many releases of a list name each language, for failure messages.
+    fn named_counts(results: &[TorrentResult]) -> String {
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        for r in results {
+            for l in audio_languages_named(r) {
+                *counts.entry(l).or_default() += 1;
+            }
+        }
+        format!("{} releases, named: {counts:?}", results.len())
+    }
+
+    /// 2026-12-04 anchor. TMDB calls Pachinko English; its releases say Korean,
+    /// and Korean is among the languages TMDB lists as spoken in it. The Korean
+    /// releases are the original audio, Apple's own mix, and must neither be
+    /// marked as dubs nor sink below thin English-labelled sources.
+    #[test]
+    fn test_a_multilingual_series_takes_its_audio_language_from_the_releases() {
+        let results =
+            filter_results_by_show_title(recorded(F_TORRENTIO_PACHINKO_S01E02), "Pachinko");
+        let lang = original_audio_language(Some("en"), &spoken(&["ko", "ja", "en"]), &results);
+        assert_eq!(lang.as_deref(), Some("ko"), "{}", named_counts(&results));
+
+        let r = ranked(results, opts_for(false, "ko"));
+        let korean_dubs: Vec<&str> = r
+            .iter()
+            .filter(|x| x.dub.as_ref().is_some_and(|d| d.iter().any(|l| l == "KO")))
+            .map(|x| x.title.as_str())
+            .collect();
+        assert!(
+            korean_dubs.is_empty(),
+            "Korean marked as a dub: {korean_dubs:?}"
+        );
+        // The Rutracker copy carries a Russian dub AND the Korean original.
+        let ru_ko = r
+            .iter()
+            .find(|x| x.title.contains("Chapter.Two.HDR.2160p.WEB-DL.H265"))
+            .expect("the Rutracker 2160p copy is in the list");
+        assert!(ru_ko.dub.is_none(), "{:?}", ru_ko.dub);
+        // A Spanish copy with only Spanish named is still a dub.
+        assert!(
+            r.iter()
+                .filter(|x| x.title.contains("Castellano"))
+                .all(|x| x.dub.is_some()),
+            "{}",
+            top(&r, 40)
+        );
+        assert!(!r[0].plays_only_by_hand(), "{}", top(&r, 5));
+    }
+
+    /// The guard's two other halves, on lists where a dub language floods the
+    /// releases. Tenet: Russian and Ukrainian are spoken in the film, and a
+    /// Russian dub tracker lists many copies, but nowhere near half. Shōgun: half
+    /// its releases name Russian, which is not spoken in it at all.
+    #[test]
+    fn test_a_dub_language_never_becomes_the_original_audio() {
+        let tenet = recorded(F_TORRENTIO_TENET);
+        assert_eq!(
+            original_audio_language(Some("en"), &spoken(&["en", "et", "ru", "uk"]), &tenet),
+            None,
+            "{}",
+            named_counts(&tenet)
+        );
+        let shogun = filter_results_by_show_title(recorded(F_TORRENTIO_SHOGUN_S01E01), "Shogun");
+        assert_eq!(
+            original_audio_language(Some("en"), &spoken(&["en", "ja"]), &shogun),
+            None,
+            "{}",
+            named_counts(&shogun)
+        );
+        // Too few releases decide nothing, however they lean.
+        let pachinko = recorded(F_TORRENTIO_PACHINKO_S01E02);
+        let korean: Vec<TorrentResult> = pachinko
+            .into_iter()
+            .filter(|x| audio_languages_named(x).iter().any(|l| l == "ko"))
+            .take(MIN_RELEASES_FOR_AUDIO_LANGUAGE - 1)
+            .collect();
+        assert_eq!(korean.len(), MIN_RELEASES_FOR_AUDIO_LANGUAGE - 1);
+        assert_eq!(
+            original_audio_language(Some("en"), &spoken(&["ko", "en"]), &korean),
+            None
+        );
+        // No TMDB language, no judgement.
+        assert_eq!(
+            original_audio_language(None, &spoken(&["ko"]), &tenet),
+            None
+        );
+    }
+
+    /// TMDB's two language fields, read the way the search reads them.
+    #[test]
+    fn test_tmdb_spoken_languages_reads_both_fields() {
+        let tv = json!({"spoken_languages":[{"iso_639_1":"ko"},{"iso_639_1":"ja"},{"iso_639_1":"en"}],
+                        "languages":["ko","ja","en"]});
+        assert_eq!(tmdb_spoken_languages(&tv), ["ko", "ja", "en"]);
+        let film = json!({"spoken_languages":[{"iso_639_1":"EN"},{"iso_639_1":""}]});
+        assert_eq!(tmdb_spoken_languages(&film), ["en"]);
+        assert!(tmdb_spoken_languages(&json!({})).is_empty());
     }
 
     const F_TORRENTIO_SILO_S03E01: &str =

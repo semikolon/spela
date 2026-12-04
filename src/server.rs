@@ -10931,11 +10931,25 @@ fn resolve_result_for_vlc(
         .as_ref()
         .and_then(|s| s.original_language.clone())
         .unwrap_or_else(|| "en".to_string());
+    // When the releases showed the original audio is labelled by another spoken
+    // language (Pachinko: Korean, where TMDB says English), TMDB's language is
+    // asked for second: a file with neither then falls to its default track,
+    // but one with an English track never does (2026-12-04).
+    let mut audio_pref = vlc_audio_lang_pref(&orig);
+    if let Some(tmdb) = search
+        .show
+        .as_ref()
+        .and_then(|s| s.tmdb_original_language.as_deref())
+        .filter(|t| !t.eq_ignore_ascii_case(&orig))
+    {
+        audio_pref.push(',');
+        audio_pref.push_str(&vlc_audio_lang_pref(tmdb));
+    }
     Some((
         r.magnet.clone(),
         r.file_index,
         title.replace(['/', '\\'], "-"),
-        vlc_audio_lang_pref(&orig),
+        audio_pref,
         search.show.as_ref().and_then(|s| s.imdb_id.clone()),
     ))
 }
