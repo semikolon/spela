@@ -1367,6 +1367,7 @@ async function vlcWaitReady(id, gen, pin){
   const q = pinQuery(pin, "?");
   for(let i=0;i<600;i++){   // ~15 min cap at 1.5s/poll
     if(gen!=null && S.vlcGen!==gen) return "superseded";  // a newer VLC source took over — stop this loop silently
+    const step=takeStepDown(gen); if(step!=null) return {stepTo:step};
     let d; try{ d=await api("/vlc/"+id+"/ready"+q); }catch(e){
       if(gen!=null && S.vlcGen!==gen) return "superseded";
       S.now.vlcErr="spela unreachable"; return false;
@@ -1406,7 +1407,10 @@ async function vlcWaitReady(id, gen, pin){
     S.now.warmup={active:true, vlc:true, waitReason:d&&d.wait_reason, pct:(d&&d.pct!=null)?d.pct:0,
       runway:(d&&d.runway_secs!=null)?d.runway_secs:null};
     if(S.now.warming) renderWarmPanel();
-    await new Promise(r=>setTimeout(r,1500));
+    // Interruptible, so a tap on "Smaller copy" acts at once rather than at the
+    // next poll.
+    await new Promise(r=>{ S.now.vlcWake=r; setTimeout(r,1500); });
+    const stepped=takeStepDown(gen); if(stepped!=null) return {stepTo:stepped};
   }
   S.now.vlcErr="Still buffering — the swarm may be slow."; return false;
 }
@@ -1438,6 +1442,10 @@ async function openInVlc(id,title,poster){
   S.now.vlcErr=null;
   resetSourceQuality(shot.find(x => x.id === id));
   S.now.warmup={active:true,vlc:true,pct:0};
+  const startedOnMarked = isMarked(shot.find(x => x.id === id));
+  // What the "Smaller copy" offer reads: the list, the source being waited on,
+  // the ones already tried, and when this wait began.
+  S.now.walk={kind:"vlc", gen, shot, cur:id, tried:new Set([id]), since:Date.now(), allowMarked:startedOnMarked};
   renderWarmPanel();
   let rdy = await vlcWaitReady(id, gen, pinOf(id));
   // Rotate past dead sources until one delivers, the ranked list ends or five minutes
@@ -1448,10 +1456,15 @@ async function openInVlc(id,title,poster){
   // indistinguishable from one that ignored the pick.
   let skipped = 0;
   const total = shot.length;
-  const startedOnMarked = isMarked(shot.find(x => x.id === id));
   const walkStarted = Date.now(), WALK_BUDGET_MS = 300000;
-  while(rdy && (rdy.rotate || rdy.switchTo) && skipped < total && Date.now()-walkStarted < WALK_BUDGET_MS){
-    if(rdy.switchTo){
+  // A smaller copy he asked for is taken whatever the walk's own bounds say.
+  while(rdy && (rdy.stepTo!=null || ((rdy.rotate || rdy.switchTo) && skipped < total && Date.now()-walkStarted < WALK_BUDGET_MS))){
+    if(rdy.stepTo!=null){
+      const r = shot.find(x => x.id === rdy.stepTo);
+      S.now.vlcNote = "Trying a smaller copy: source " + rdy.stepTo + (r ? " · " + sourceShort(r) : "") + "…";
+      id = rdy.stepTo;
+      S.now.walk.since = Date.now();   // the next offer comes after another full wait
+    }else if(rdy.switchTo){
       // Not a failure — the race found a source that is actually delivering.
       S.now.vlcNote = "Source " + rdy.switchTo + " is downloading faster — switching…";
       id = rdy.switchTo;
@@ -1464,6 +1477,7 @@ async function openInVlc(id,title,poster){
       id = next;
     }
     skipped += 1;
+    S.now.walk.cur = id; S.now.walk.tried.add(id);
     resetSourceQuality(shot.find(x => x.id === id));
     if(S.now.warming) renderWarmPanel();
     rdy = await vlcWaitReady(id, gen, pinOf(id));
@@ -3077,6 +3091,7 @@ const LU={
   play:'<polygon points="6 3 20 12 6 21 6 3"/>',
   pause:'<rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/>',
   stop:'<rect width="18" height="18" x="3" y="3" rx="2"/>',
+  stepdown:'<path d="m7 13 5 5 5-5"/><path d="m7 6 5 5 5-5"/>',
   back:'<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>',
   fwd:'<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
   restart:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
@@ -3125,6 +3140,7 @@ function beginWarming(title,poster){
   resetSourceQuality();
   S.now.error=null;   // a fresh attempt clears any prior failure surface
   S.now.note=null;    // and any source-walk note left by the previous one
+  S.now.walk=null; S.now.vlcNote=null;   // and its smaller-copy offer
   S.now.warming=true; S.now.warmup=null; S.now.warmupData={title:title||"Playing",poster:poster||""};
   S.now.data=null; S.now.phone=false;
   S.now.vlc=false; stopVlcPoll();   // a fresh play supersedes any prior VLC now-view
@@ -3242,6 +3258,11 @@ async function requestPlay(body){
 
 async function castViaPlay(spec, retry){
   beginWarming(spec.label, spec.poster);
+  // The server walks the sources itself; the offer steps down from the one asked for.
+  const results=(S.search.data&&S.search.data.results)||[];
+  S.now.walk = spec.resultId!=null ? {kind:"cast", gen:(S.playGen||0)+1, shot:results.slice(), cur:spec.resultId,
+    tried:new Set([...(spec.tried||[]), spec.resultId]), since:Date.now(),
+    allowMarked:isMarked(results.find(x=>x.id===spec.resultId)), spec, retry} : null;
   const body={...spec.body, target:"chromecast", cast_name:S.target.name};
   let r;
   try{ r=await requestPlay(body); }
@@ -3283,6 +3304,73 @@ function unreleasedNote(show, nowMs){
   if(!d || !/^\d{4}-\d{2}-\d{2}/.test(d)) return null;
   const today=new Date(nowMs).toISOString().slice(0,10);
   return d.slice(0,10)>today ? "Not released yet · out "+fmtDate(d.slice(0,10)) : null;
+}
+/* ---------- Smaller copy (2026-12-04) ----------
+   A wait that has gone on for SMALLER_COPY_AFTER_MS offers one button: play a
+   smaller copy instead. Fredrik's words: "It should offer a button to play in a
+   lower quality or bitrate or something when it's stalling for more than 20 or
+   30 seconds." A thin 4K swarm can deliver for an hour without ever passing the
+   readiness bar, and the walk only moves on from a source that stops entirely,
+   so nothing short of this lets a slow-but-alive 4K give way to a 1080p.
+   Only offered, never taken by itself: waiting for the 4K stays his call. */
+const SMALLER_COPY_AFTER_MS = 25000;
+// 2160p → 3, 1080p → 2, 720p → 1, 480p/576p → 0, unknown → -1. Read from the
+// quality label first, since Torrentio's label is what the list shows.
+function resRank(r){
+  const read = t => /2160p|\b4k\b|\buhd\b/i.test(t) ? 3 : /1080p/i.test(t) ? 2 : /720p/i.test(t) ? 1 : /\b(480|576)p/i.test(t) ? 0 : -1;
+  const q = read((r&&r.quality)||"");
+  return q>=0 ? q : read((r&&r.title)||"");
+}
+// "9.32 GB" → bytes (decimal or binary units alike; only ever compared).
+function sizeBytes(s){
+  const m = /([\d.]+)\s*(TB|GB|MB|KB)/i.exec(s||""); if(!m) return null;
+  return parseFloat(m[1]) * {TB:1e12, GB:1e9, MB:1e6, KB:1e3}[m[2].toUpperCase()];
+}
+// "1080p · 1.75 GB", what the button and the note say about a source.
+function sourceShort(r){
+  const res = ["480p","720p","1080p","4K"][resRank(r)] || "";
+  return [res, r&&r.size].filter(Boolean).join(" · ");
+}
+// The copy offered: the best-ranked source a step below the one waited on. One
+// resolution down when the list has one; at the lowest resolution listed, a file
+// under 60 % of the current one's size. Within that, the first with any seeds,
+// since a source with none is the one thing certain not to help. Never one
+// already tried, never a marked row unless the play started on one.
+function smallerSource(shot, curId, tried, allowMarked){
+  const list = shot||[], cur = list.find(x => x.id===curId); if(!cur) return null;
+  const curRes = resRank(cur), curSize = sizeBytes(cur.size);
+  const ok = r => r.id!==curId && !(tried && tried.has(r.id)) && (allowMarked || !(isMarked(r) || r.dolby_vision_p5));
+  let cands = curRes>0 ? list.filter(r => ok(r) && resRank(r)>=0 && resRank(r)<curRes) : [];
+  if(!cands.length && curSize) cands = list.filter(r => ok(r) && sizeBytes(r.size)!=null && sizeBytes(r.size) <= curSize*0.6);
+  return cands.find(r => (r.seeds||0) > 0) || cands[0] || null;
+}
+// The offer on screen right now, or null.
+function smallerCopyOffer(now){
+  const w = S.now.walk; if(!w || !S.now.warming || w.jumpTo!=null) return null;
+  if(w.kind==="vlc" ? w.gen!==S.vlcGen : w.gen!==S.playGen) return null;
+  if((now||Date.now()) - w.since < SMALLER_COPY_AFTER_MS) return null;
+  return smallerSource(w.shot, w.cur, w.tried, w.allowMarked);
+}
+// The VLC wait loop asks this between polls; a pending step-down is taken once.
+function takeStepDown(gen){
+  const w = S.now.walk;
+  if(!w || w.kind!=="vlc" || w.gen!==gen || w.jumpTo==null) return null;
+  const to = w.jumpTo; w.jumpTo = null; return to;
+}
+function stepDownTo(cand){
+  const w = S.now.walk; if(!w || !cand) return;
+  if(w.kind==="vlc"){
+    w.jumpTo = cand.id;
+    S.now.vlcNote = "Switching to a smaller copy: source " + cand.id + " · " + sourceShort(cand) + "…";
+    renderWarmPanel();
+    if(S.now.vlcWake) S.now.vlcWake();
+    return;
+  }
+  // Chromecast: a new play job supersedes the one warming, on the server too.
+  toast("Trying a smaller copy: " + sourceShort(cand));
+  const body = {...w.spec.body, result_id:cand.id};
+  if(isMarked(cand)) body.allow_marked = true; else delete body.allow_marked;
+  castViaPlay({...w.spec, body, resultId:cand.id, tried:[...w.tried]}, w.retry);
 }
 // The next source the VLC rotation may try after `id` went dead, or null. It never moves
 // onto a marked result by itself; a rotation that STARTED on one was asked for one. Mirrors
@@ -4101,7 +4189,9 @@ function renderWarmPanel(){
     if(ql) sub = ql + " · " + sub;
     // Say it out loud when a dead source is skipped. A play that silently switches
     // source is indistinguishable from one that ignored what you picked.
-    if(S.now.vlcNote){ label="Switching source…"; sub=S.now.vlcNote; barPct=null; }
+    // The switch is SAID, in its own line, while the new source's progress stays
+    // on screen. It used to replace the progress for the rest of the wait, so a
+    // live fourth source looked exactly like a hang (Pachinko, 2026-12-04).
   }else if(phase==="downloading" && t){
     label="Downloading…";
     barPct=Math.max(0,Math.min(100,t.percent||0));
@@ -4117,6 +4207,7 @@ function renderWarmPanel(){
     sub=t?`${t.peers||0} peer${t.peers===1?"":"s"}`:"finding sources";
   }
   const el=(w.elapsed_secs!=null)?` · ${w.elapsed_secs}s`:"";
+  const down=smallerCopyOffer();
   root.innerHTML=`<div class="wp">
     ${poster?`<img class="wpthumb" src="${esc(posterSrc(poster))}" alt="">`:""}
     <div class="wpbody">
@@ -4125,9 +4216,11 @@ function renderWarmPanel(){
       ${barPct!=null?warmBar(barPct):""}
       <div class="wpsub">${esc(sub)}${el}</div>
       ${(!w.vlc&&S.now.note)?`<div class="wpsub wpnote">${esc(S.now.note)}</div>`:""}
-      <div class="wpact"><button class="srcbtn" id="wCancel">${ic("stop")}Cancel</button></div>
+      ${(w.vlc&&S.now.vlcNote)?`<div class="wpsub wpnote">${esc(S.now.vlcNote)}</div>`:""}
+      <div class="wpact">${down?`<button class="srcbtn primary" id="wSmaller">${ic("stepdown")}Smaller copy · ${esc(sourceShort(down))}</button>`:""}<button class="srcbtn" id="wCancel">${ic("stop")}Cancel</button></div>
     </div>
   </div>`;
+  const sb=$("#wSmaller"); if(sb) sb.onclick=()=>stepDownTo(down);
   const cb=$("#wCancel");
   // Cancel has to SUPERSEDE the VLC readiness loop, not just hide the panel.
   // 2026-09-06: it called endWarming() + /stop and nothing else, and /stop acts on

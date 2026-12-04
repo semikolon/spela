@@ -172,6 +172,8 @@ const mkPoll = (answer, S, onRender) =>
       qualityLabel: () => "", warmBar: () => "<bar>", fmtSpeed: () => "1.2 MB/s",
       fmtRunway: () => "~7 min", esc: v => String(v), posterSrc: v => v, ic: () => "",
       api: async () => ({}), endWarming: () => {},
+      smallerCopyOffer: () => now.__offer || null, sourceShort: r => r.quality + " · " + r.size,
+      stepDownTo: () => {},
     };
     const names = Object.keys(stubs);
     new Function(...names, extract("renderWarmPanel") + "\nreturn renderWarmPanel;")(
@@ -188,6 +190,51 @@ const mkPoll = (answer, S, onRender) =>
   eq(draw({ note: NOTE, warmupData: { title: "T" }, warmup: { active: true, vlc: true, pct: 10 } })
        .includes("wpnote"), false,
      "the VLC panel has its own note and does not draw this one");
+  // After a switch the VLC panel keeps the new source's progress and says why in a
+  // line of its own. It used to replace the progress for the rest of the wait.
+  const sw = draw({ vlcNote: "Source 3 stopped delivering — trying source 4…", warmupData: { title: "T" },
+    warmup: { active: true, vlc: true, pct: 10, waitReason: "Filling the opening buffer" } });
+  eq(sw.includes("Buffering for VLC") && sw.includes("trying source 4") && sw.includes("<bar>"), true,
+     "a VLC source switch is a note beside the progress, not a replacement for it");
+  eq(sw.includes("wSmaller"), false, "no offer, no button");
+  const off = draw({ __offer: { id: 21, quality: "1080p", size: "1.75 GB" }, warmupData: { title: "T" },
+    warmup: { active: true, vlc: true, pct: 10 } });
+  eq(off.includes("wSmaller") && off.includes("Smaller copy · 1080p · 1.75 GB"), true,
+     "an offer draws a button naming the copy it plays");
+}
+
+// --- smallerSource: the copy offered when a wait stalls ------------------------------
+// Pachinko S01E02 for VLC, 2026-12-04: a 4K from a 4-seed swarm buffered for many
+// minutes. The offer is the best-ranked source one resolution down, with seeds.
+{
+  const fns = ["isMarked", "resRank", "sizeBytes", "sourceShort", "smallerSource"].map(extract).join("\n");
+  const P = new Function(fns + "\nreturn {resRank,sizeBytes,sourceShort,smallerSource};")();
+  eq([P.resRank({ quality: "4k HDR" }), P.resRank({ quality: "1080p" }), P.resRank({ quality: "720p" }),
+      P.resRank({ quality: "WEBRip", title: "X.S01E02.KOREAN.WEBRip.x264.mp4" }),
+      P.resRank({ quality: "Torrentio", title: "X.2160p.WEB.mkv" })], [3, 2, 1, -1, 3],
+     "resolution is read from the label, then the file name");
+  eq([P.sizeBytes("9.32 GB"), P.sizeBytes("567.61 MB"), P.sizeBytes("")], [9.32e9, 567.61e6, null], "sizes parse");
+  eq(P.sourceShort({ quality: "4k HDR", size: "9.32 GB" }), "4K · 9.32 GB", "short form names resolution and size");
+  const shot = [
+    { id: 1, quality: "4k HDR", size: "9.32 GB", seeds: 4 },
+    { id: 2, quality: "4k HDR", size: "9.04 GB", seeds: 1 },
+    { id: 3, quality: "1080p", size: "4.51 GB", seeds: 0 },
+    { id: 4, quality: "1080p", size: "3.95 GB", seeds: 7, dub: ["ES"] },
+    { id: 5, quality: "1080p", size: "1.75 GB", seeds: 42 },
+    { id: 6, quality: "720p", size: "278.54 MB", seeds: 33 },
+  ];
+  const pick = (cur, tried, marked) => (P.smallerSource(shot, cur, new Set(tried || []), marked) || {}).id;
+  eq(pick(1), 5, "from a 4K: the first 1080p with seeds, skipping a dead one and a dub");
+  eq(pick(2, [1]), 5, "the same from the second 4K");
+  eq(pick(5), 6, "from a 1080p: one resolution down");
+  eq(pick(5, [6]), undefined, "nothing left below → no offer");
+  eq(pick(1, [5]), 6, "the seeded 1080p already tried → a seeded 720p beats a 1080p with none");
+  eq(pick(1, [5, 6]), 3, "nothing seeded left → the best-ranked lower copy all the same");
+  eq(pick(1, [5, 6], true), 4, "a play that started on a marked row may be offered one");
+  const flat = [{ id: 1, quality: "1080p", size: "8.17 GB", seeds: 3 }, { id: 2, quality: "1080p", size: "6 GB", seeds: 9 },
+                { id: 3, quality: "1080p", size: "2.2 GB", seeds: 9 }];
+  eq((P.smallerSource(flat, 1, new Set(), false) || {}).id, 3,
+     "at the lowest resolution listed: a file under 60 % of the size, not a near-twin");
 }
 
 // --- onDiskOffer: a complete copy on disk is stated on the card ----------------------
@@ -424,8 +471,8 @@ const mkPoll = (answer, S, onRender) =>
   eq([label(null), S.now.sourceQuality], ["", "1080p"], "rotation also clears the previous source probe");
 
   let finish;
-  const ready = new Function("S", "api", "pinQuery", extractFrom("async function vlcWaitReady")+
-    ";return vlcWaitReady;")(S, () => new Promise(resolve => {finish=resolve;}), () => "");
+  const ready = new Function("S", "api", "pinQuery", "takeStepDown", extractFrom("async function vlcWaitReady")+
+    ";return vlcWaitReady;")(S, () => new Promise(resolve => {finish=resolve;}), () => "", () => null);
   const pending = ready(1, 1, null);
   S.vlcGen=2;
   finish({quality:{width:1920}, ready:true, open_pct:95});
