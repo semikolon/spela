@@ -163,6 +163,8 @@ cause in the remote instead of only in the journal.
 
 ### 🔓 OPEN: the play path is bounded and live; what is still open
 
+- [ ] **Say "catching up" within about six seconds of a mid-stream buffer** (his word, 2026-12-06, labelling a judge case in a brf-auto session: *"a lot of people would start doubting the health of the home Wi-Fi or streaming service or whatnot if it took more than six, seven seconds to catch up"*; spela is held to a commercial service's bar). The automatic re-cast waits 30 s by design; the TV or phone should show that spela is catching up long before that, so a wait does not read as a dead stream. Check first what the remote already shows when a wait stalls (`63a57c7` offers a smaller copy then).
+
 **Live on the server (commit `aec8d7e`).** A play is a server job the remote polls
 (`/play/start`, `/play/jobs/{id}`), so it no longer depends on the phone keeping a
 request open through the warm-up. One Play or Stop owns the transcoder, and no wait in that
