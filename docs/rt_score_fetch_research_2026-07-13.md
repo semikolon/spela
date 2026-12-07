@@ -2,6 +2,10 @@
 
 Research question: the MOST ROBUST way, as of 2026, to programmatically obtain **Rotten Tomatoes data** (critic Tomatometer %, audience/Popcornmeter %, critics-consensus prose, a reliable RT deep link) for **movies AND TV series**, for a self-hosted, cacheable, low-maintenance personal media app (spela). All facts below verified against 2026 primary/authoritative sources (URLs inline). Training data on RT's partner API + page structure is stale — this doc supersedes it.
 
+**One exception since 2026-12-07:** the "Fresh on Rotten Tomatoes" list reads RT's browse
+pages by code, three requests a day, at the owner's explicit request (`src/fresh.rs`).
+Per-title scores still come from MDBList as recommended below.
+
 ---
 
 ## TL;DR ranked recommendation

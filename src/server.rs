@@ -19,6 +19,7 @@ use tower_http::cors::{Any, CorsLayer};
 use crate::cast::{self, CastController};
 use crate::config::Config;
 use crate::disk;
+use crate::fresh;
 use crate::pick;
 use crate::search::{SearchEngine, SearchResult};
 use crate::state::{AppState, CurrentStream, InProgressEntry, HWM_CLEAR_FRACTION};
@@ -659,6 +660,36 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         });
     }
 
+    // Fresh on Rotten Tomatoes (see fresh.rs): read the lists again once the stored
+    // answer is a day old. Soon after the first start ever, when there is nothing to show.
+    {
+        let fresh_state = state.clone();
+        tokio::spawn(async move {
+            let first = if load_fresh().fetched_at == 0 {
+                20
+            } else {
+                180
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(first)).await;
+            loop {
+                let mut wait = 3600;
+                if unix_now().saturating_sub(load_fresh().fetched_at) >= FRESH_MAX_AGE_SECS {
+                    match refresh_fresh_picks(&fresh_state).await {
+                        Ok(n) => tracing::info!("fresh picks: {n} titles listed"),
+                        Err(e) => {
+                            tracing::warn!("fresh picks: {e}");
+                            let mut store = load_fresh();
+                            store.last_error = Some(e);
+                            save_fresh_json("fresh_picks.json", &store);
+                            wait = 6 * 3600;
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            }
+        });
+    }
+
     // SEED UNTIL WATCHED (2026-09-09, Fredrik's rule). A finished download keeps
     // sharing — that is the decent default and it is what keeps thin swarms alive for
     // everyone else. What was never decided was seeding, forever, things nobody is
@@ -791,6 +822,8 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         )
         .route("/title-meta", get(handle_title_meta))
         .route("/pick/next", post(handle_pick_next))
+        .route("/fresh", get(handle_fresh))
+        .route("/fresh/dismiss", post(handle_fresh_dismiss))
         .route(
             "/show-notes",
             get(handle_show_notes).post(handle_show_notes_set),
@@ -9143,6 +9176,288 @@ async fn ask_for_pick(
         return Ok((pick::reply_text(&content), spent));
     }
     Err(("api_error".into(), "The search ran too long.".into()))
+}
+
+// ---- Fresh on Rotten Tomatoes (the pure half is fresh.rs) ----
+
+const FRESH_MAX_AGE_SECS: u64 = 20 * 3600;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// A file beside config.toml (`SPELA_CONFIG_DIR` moves it, which keeps tests off the real one).
+fn user_file(name: &str) -> PathBuf {
+    Config::config_path()
+        .parent()
+        .map(|p| p.join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+fn load_fresh() -> fresh::FreshStore {
+    std::fs::read_to_string(user_file("fresh_picks.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn load_fresh_dismissed() -> std::collections::BTreeSet<String> {
+    std::fs::read_to_string(user_file("fresh_dismissed.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Write whole or not at all, so a restart mid-write cannot leave half a list.
+fn save_fresh_json<T: serde::Serialize>(name: &str, value: &T) -> bool {
+    let path = user_file(name);
+    let tmp = path.with_extension("tmp");
+    let written = serde_json::to_vec_pretty(value)
+        .ok()
+        .is_some_and(|bytes| std::fs::write(&tmp, bytes).is_ok())
+        && std::fs::rename(&tmp, &path).is_ok();
+    if !written {
+        tracing::warn!("fresh picks: could not write {}", path.display());
+    }
+    written
+}
+
+/// What is already his: watched, saved, recommended or followed.
+struct KnownTitles {
+    app: AppState,
+    listed: std::collections::HashSet<String>,
+}
+
+impl KnownTitles {
+    fn load(state: &SharedState) -> Self {
+        let mut listed: Vec<String> = Vec::new();
+        if let Some(root) = std::fs::read_to_string(user_file("watchlist.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            for key in ["movies", "series"] {
+                listed.extend(
+                    root.get(key)
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e["title"].as_str().map(String::from)),
+                );
+            }
+        }
+        listed.extend(
+            crate::recommendations::load()
+                .picks
+                .into_iter()
+                .map(|p| p.title),
+        );
+        listed.extend(crate::following::load().shows.into_iter().map(|s| s.title));
+        Self {
+            app: AppState::load(&state.state_dir),
+            listed: listed.iter().map(|t| pick::norm_title(t)).collect(),
+        }
+    }
+
+    fn has(&self, title: &str, imdb_id: Option<&str>) -> bool {
+        self.listed.contains(&pick::norm_title(title)) || self.app.has_seen(imdb_id, title)
+    }
+}
+
+/// Read Rotten Tomatoes' lists, look the candidates up, ask the decision model how well
+/// each fits, and store the lot. An `Err` leaves the previous list standing.
+async fn refresh_fresh_picks(state: &SharedState) -> Result<usize, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(fresh::USER_AGENT)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut pages = Vec::new();
+    for (url, is_tv) in fresh::LISTS {
+        let html = client
+            .get(url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("Rotten Tomatoes did not answer: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("Rotten Tomatoes did not answer: {e}"))?;
+        let tiles = fresh::parse_browse(&html);
+        if tiles.is_empty() {
+            return Err("no titles found on a Rotten Tomatoes list: the page has changed".into());
+        }
+        pages.push((tiles, is_tv));
+    }
+    let today = chrono::Local::now().date_naive();
+    let known = KnownTitles::load(state);
+    let mut items: Vec<fresh::FreshItem> = Vec::new();
+    for c in fresh::candidates(&pages, today) {
+        if known.has(&c.title, None) {
+            continue;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let Some(m) = state
+            .search_engine
+            .fresh_lookup(&c.title, c.is_tv, c.year_hint)
+            .await
+        else {
+            continue;
+        };
+        // The same title on both sides, or it is a different work.
+        let wanted = pick::norm_title(&c.title);
+        if pick::norm_title(&m.title) != wanted && pick::norm_title(&m.original_title) != wanted {
+            continue;
+        }
+        let Ok(date) = chrono::NaiveDate::parse_from_str(&m.date, "%Y-%m-%d") else {
+            continue;
+        };
+        let shown_date = match c.streaming {
+            // A film's streaming release follows its premiere by days to a couple of
+            // years. Outside that, TMDB's match is an older namesake.
+            Some(streaming) if (-60..=900).contains(&(streaming - date).num_days()) => streaming,
+            Some(_) => continue,
+            None if fresh::within(date, today, fresh::SERIES_WINDOW_DAYS) => date,
+            None => continue,
+        };
+        if fresh::is_unwanted_kind(&m.genres) || known.has(&m.title, m.imdb_id.as_deref()) {
+            continue;
+        }
+        let item = fresh::FreshItem {
+            tmdb_id: m.tmdb_id,
+            media_type: if c.is_tv { "tv" } else { "movie" }.into(),
+            year: m.date.get(0..4).and_then(|y| y.parse().ok()),
+            title: m.title,
+            rt: c.score,
+            rt_url: format!("https://www.rottentomatoes.com{}", c.path),
+            date: shown_date.format("%Y-%m-%d").to_string(),
+            imdb_id: m.imdb_id,
+            genres: m.genres,
+            original_language: m.original_language,
+            overview: m.overview,
+            people: m.people,
+            poster_url: m.poster_url,
+            backdrop_url: m.backdrop_url,
+            fit: None,
+        };
+        if !items.iter().any(|i| i.key() == item.key()) {
+            items.push(item);
+        }
+    }
+    if items.is_empty() {
+        return Err("none of the listed titles could be looked up".into());
+    }
+    ask_fit(&known.app, &mut items).await;
+    fresh::sort_items(&mut items, today);
+    let items = fresh::trim_per_kind(items);
+    let count = items.len();
+    let store = fresh::FreshStore {
+        fetched_at: unix_now(),
+        items,
+        last_error: None,
+    };
+    if !save_fresh_json("fresh_picks.json", &store) {
+        return Err("the list could not be saved".into());
+    }
+    Ok(count)
+}
+
+/// Fill in `fit` from the decision model. Without its key or a taste profile the list is
+/// ordered by score instead (`fresh::sort_items`).
+async fn ask_fit(app: &AppState, items: &mut [fresh::FreshItem]) {
+    let Some(key) = std::env::var("SUBQ_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+    else {
+        tracing::info!("fresh picks: no SUBQ_API_KEY, ordering by score");
+        return;
+    };
+    let mut loved: Vec<String> = Vec::new();
+    for w in app.watched.iter().filter(|w| w.rating == Some(1)) {
+        let name = w
+            .show
+            .clone()
+            .unwrap_or_else(|| crate::search::clean_title_for_tmdb(&w.title));
+        if !loved.contains(&name) {
+            loved.push(name);
+        }
+    }
+    let Some(taste) = std::fs::read_to_string(user_file("taste_profile.md"))
+        .ok()
+        .and_then(|p| fresh::taste_text(&p, &loved))
+    else {
+        tracing::info!("fresh picks: no taste profile, ordering by score");
+        return;
+    };
+    let client = reqwest::Client::new();
+    for item in items.iter_mut() {
+        let sent = client
+            .post(fresh::SNAP_URL)
+            .bearer_auth(&key)
+            .json(&fresh::fit_request(&taste, item))
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await;
+        match sent {
+            Ok(r) if r.status().is_success() => {
+                item.fit = r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| fresh::fit_from_reply(&v));
+            }
+            // A refused key or an empty account fails every title the same way.
+            Ok(r) => {
+                tracing::warn!("fresh picks: the decision model answered {}", r.status());
+                return;
+            }
+            Err(e) => tracing::warn!("fresh picks: the decision model: {e}"),
+        }
+    }
+}
+
+/// `GET /fresh`: the stored list, minus what he has since watched, saved or dismissed.
+async fn handle_fresh(State(state): State<SharedState>) -> Json<Value> {
+    let store = load_fresh();
+    let known = KnownTitles::load(&state);
+    let dismissed = load_fresh_dismissed();
+    let items: Vec<&fresh::FreshItem> = store
+        .items
+        .iter()
+        .filter(|i| !dismissed.contains(&i.key()) && !known.has(&i.title, i.imdb_id.as_deref()))
+        .collect();
+    let sorted_by = if items.iter().any(|i| i.fit.is_some()) {
+        "taste"
+    } else {
+        "score"
+    };
+    Json(json!({
+        "items": items,
+        "fetched_at": store.fetched_at,
+        "error": store.last_error,
+        "sorted_by": sorted_by,
+    }))
+}
+
+#[derive(Deserialize)]
+struct FreshDismissRequest {
+    /// `FreshItem::key`, e.g. "movie:123".
+    key: String,
+    #[serde(default)]
+    undo: bool,
+}
+
+/// `POST /fresh/dismiss` {key, undo?}: "not for me", kept across refreshes.
+async fn handle_fresh_dismiss(Json(req): Json<FreshDismissRequest>) -> Json<Value> {
+    let mut dismissed = load_fresh_dismissed();
+    if req.undo {
+        dismissed.remove(&req.key);
+    } else {
+        dismissed.insert(req.key);
+    }
+    Json(json!({"ok": save_fresh_json("fresh_dismissed.json", &dismissed)}))
 }
 
 /// `POST /pick/next` — one new pick, chosen from his taste profile and live web searches by

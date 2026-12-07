@@ -338,6 +338,24 @@ does not block the rest of the page. Row backdrops request w780 rather than w128
 Rewatch retains viewport-based enrichment; do not generalize eager unbounded
 loading to the whole app. This prefetch downloads metadata/artwork only, never media.
 
+### Fresh on Rotten Tomatoes
+
+The section above Recommended is a list the server builds by itself (`src/fresh.rs`), not
+curation: no rationale text, no rank to maintain. It replaced the New Episodes block on
+this page (2026-12-07, the owner's ask: not to have to browse RT for what is new and
+promising, woven into To-Watch); New Episodes stays on Home. Films take the first row and
+series the second. Returning seasons of older shows are left out on purpose.
+
+The score is a gate (90% or more), the order is the taste fit. Measured before shipping,
+2026-12-07, SubQ Snap on the owner's own ratings: asked about genre, description and
+language alone (no names), it ranked a loved title above a new highly rated release in
+0.67 to 0.71 of pairs; with names 0.80 to 0.84, which flatters it because the model knows
+the older loved titles and not the new ones. So it is a mild sorter: it reliably pushes
+poor fits (celebrity documentaries, romantic comedies) down, and says little about the
+order near the top. Dismissals (`fresh_dismissed.json`) are real "not for me" labels for
+re-measuring it. Without the model's key the order is score, documentaries last, which
+puts thinly reviewed 100% series first.
+
 ### Curation and maintenance boundaries
 
 `why` is stored assistant-written prose, not generated or revised by the page. Metadata
@@ -362,8 +380,8 @@ verify. A data-only edit is visible on the next page load without a service rest
 
 ### Scope and limits
 
-The RT-plus-taste ordering is a **To-Watch presentation rule**, including its New
-Episodes section. It neither rewrites curator ranks nor changes Home's section priority,
+The RT-plus-taste ordering is a **To-Watch presentation rule** for the recommendation
+and saved sections. It neither rewrites curator ranks nor changes Home's section priority,
 backend recommendation order, or torrent-source ranking. The taste adjustment is relative
 to the ranks in the currently returned recommendation set; it is not a stable personal
 rating. Live numeric RT replaces the stored score for display and sorting; absent live

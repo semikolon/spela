@@ -1,0 +1,249 @@
+{
+ "adult": false,
+ "backdrop_path": "/gPQppUnLx9vqPDLz3WwZ2HJsNbt.jpg",
+ "created_by": [],
+ "episode_run_time": [],
+ "first_air_date": "2022-04-01",
+ "genres": [
+  {
+   "id": 80,
+   "name": "Crime"
+  },
+  {
+   "id": 18,
+   "name": "Drama"
+  },
+  {
+   "id": 9648,
+   "name": "Mystery"
+  }
+ ],
+ "homepage": "https://tv.apple.com/show/umc.cmc.2szz3fdt71tl1ulnbp8utgq5o",
+ "id": 95480,
+ "in_production": true,
+ "languages": [
+  "en"
+ ],
+ "last_air_date": "2026-10-21",
+ "last_episode_to_air": {
+  "id": 7377932,
+  "name": "Judgement Day",
+  "overview": "The safe house becomes unsafe as Lamb and Taverner finally join forces.",
+  "vote_average": 8.347,
+  "vote_count": 36,
+  "air_date": "2026-10-21",
+  "episode_number": 6,
+  "episode_type": "finale",
+  "production_code": "",
+  "runtime": 62,
+  "season_number": 6,
+  "show_id": 95480,
+  "still_path": "/2AyXgnIN8dpjJzIhiIVzUVu8z4Q.jpg"
+ },
+ "name": "Slow Horses",
+ "next_episode_to_air": null,
+ "networks": [
+  {
+   "id": 2552,
+   "logo_path": "/bngHRFi794mnMq34gfVcm9nDxN1.png",
+   "name": "Apple TV",
+   "origin_country": ""
+  }
+ ],
+ "number_of_episodes": 36,
+ "number_of_seasons": 6,
+ "origin_country": [
+  "GB"
+ ],
+ "original_language": "en",
+ "original_name": "Slow Horses",
+ "overview": "Follow a dysfunctional team of MI5 agents—and their obnoxious boss, the notorious Jackson Lamb—as they navigate the espionage world's smoke and mirrors to defend England from sinister forces.",
+ "popularity": 696.5666,
+ "poster_path": "/AdYr4DjOgXvDUMwu6vEhZy1Rnxk.jpg",
+ "production_companies": [
+  {
+   "id": 7217,
+   "logo_path": "/vFbexaF70wSMUHRA6Fy6UcuA1ju.png",
+   "name": "See-Saw Films",
+   "origin_country": "GB"
+  },
+  {
+   "id": 215180,
+   "logo_path": null,
+   "name": "Flying Studio Pictures",
+   "origin_country": "US"
+  },
+  {
+   "id": 11073,
+   "logo_path": "/wHs44fktdoj6c378ZbSWfzKsM2Z.png",
+   "name": "Sony Pictures Television",
+   "origin_country": "US"
+  }
+ ],
+ "production_countries": [
+  {
+   "iso_3166_1": "GB",
+   "name": "United Kingdom"
+  },
+  {
+   "iso_3166_1": "US",
+   "name": "United States"
+  }
+ ],
+ "seasons": [
+  {
+   "air_date": "2022-04-01",
+   "episode_count": 6,
+   "id": 135858,
+   "name": "Season 1",
+   "overview": "When a young man is kidnapped and threatened with beheading, the slow horses find themselves unexpectedly embroiled in a dangerous case that forces them to prove their worth.",
+   "poster_path": "/oBqlO6ZjTcVFiE0lBj89lAOi18s.jpg",
+   "season_number": 1,
+   "vote_average": 8.0
+  },
+  {
+   "air_date": "2022-12-02",
+   "episode_count": 6,
+   "id": 310117,
+   "name": "Season 2",
+   "overview": "Long-buried Cold War secrets emerge which threaten to bring carnage to the streets of London. When a liaison with Russian villains takes a fatal turn, our hapless heroes must overcome their individual failings and raise their spy game in a race to prevent a catastrophic incident.",
+   "poster_path": "/8FM8KCgZQSbLLXcZew0MSj6so1k.jpg",
+   "season_number": 2,
+   "vote_average": 8.2
+  }
+ ],
+ "softcore": false,
+ "spoken_languages": [
+  {
+   "english_name": "English",
+   "iso_639_1": "en",
+   "name": "English"
+  }
+ ],
+ "status": "Returning Series",
+ "tagline": "MI5's most unruly spies are back and under attack.",
+ "type": "Scripted",
+ "vote_average": 8.097,
+ "vote_count": 1181,
+ "credits": {
+  "cast": [
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 64,
+    "known_for_department": "Acting",
+    "name": "Gary Oldman",
+    "original_name": "Gary Oldman",
+    "popularity": 6.5822,
+    "profile_path": "/yhaSM5habNNI1Tf4ALRwRk3VvSZ.jpg",
+    "character": "Jackson Lamb",
+    "credit_id": "5dcf36d8b76cbb001377b42a",
+    "order": 0
+   },
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 1334638,
+    "known_for_department": "Acting",
+    "name": "Jack Lowden",
+    "original_name": "Jack Lowden",
+    "popularity": 6.8219,
+    "profile_path": "/mQeiB35UBxjcO1D0pc8ZHKJW5dP.jpg",
+    "character": "River Cartwright",
+    "credit_id": "5fdbb13f0d5d85003e2ff4b9",
+    "order": 1
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 5470,
+    "known_for_department": "Acting",
+    "name": "Kristin Scott Thomas",
+    "original_name": "Kristin Scott Thomas",
+    "popularity": 3.5588,
+    "profile_path": "/axksw0vAjBPSW02ZqpcC0V8rPD7.jpg",
+    "character": "Diana Taverner",
+    "credit_id": "5fdbb0a0cf48a1003f4749c4",
+    "order": 2
+   },
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 1331,
+    "known_for_department": "Acting",
+    "name": "Hugo Weaving",
+    "original_name": "Hugo Weaving",
+    "popularity": 5.0976,
+    "profile_path": "/lSC8Et0PYi5zeQb3IpPkFje7hgR.jpg",
+    "character": "Frank Harkness",
+    "credit_id": "66e97061b2917eb1800acdad",
+    "order": 3
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 13363,
+    "known_for_department": "Acting",
+    "name": "Saskia Reeves",
+    "original_name": "Saskia Reeves",
+    "popularity": 4.4882,
+    "profile_path": "/1NM6rp95ec83tPa2Tnq66RV6Frc.jpg",
+    "character": "Catherine Standish",
+    "credit_id": "684969c73a27cc2a083023db",
+    "order": 5
+   }
+  ],
+  "crew": [
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 1667260,
+    "known_for_department": "Directing",
+    "name": "Adam Randall",
+    "original_name": "Adam Randall",
+    "popularity": 0.5162,
+    "profile_path": "/nkdqBityzWcapPkBtV4Gde4oVoy.jpg",
+    "credit_id": "6a2ad1b8564adc1f63fc37f7",
+    "department": "Production",
+    "job": "Executive Producer"
+   },
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 64,
+    "known_for_department": "Acting",
+    "name": "Gary Oldman",
+    "original_name": "Gary Oldman",
+    "popularity": 6.5822,
+    "profile_path": "/yhaSM5habNNI1Tf4ALRwRk3VvSZ.jpg",
+    "credit_id": "6a2ad1d3aa0aeda8b8a1566d",
+    "department": "Production",
+    "job": "Executive Producer"
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 1466855,
+    "known_for_department": "Writing",
+    "name": "Gaby Chiappe",
+    "original_name": "Gaby Chiappe",
+    "popularity": 0.4313,
+    "profile_path": null,
+    "credit_id": "6a2ad1dd4a14eff823a15653",
+    "department": "Production",
+    "job": "Co-Executive Producer"
+   }
+  ]
+ },
+ "external_ids": {
+  "imdb_id": "tt5875444",
+  "freebase_mid": null,
+  "freebase_id": null,
+  "tvdb_id": 372264,
+  "tvrage_id": null,
+  "wikidata_id": "Q104880809",
+  "facebook_id": null,
+  "instagram_id": null,
+  "twitter_id": null
+ }
+}

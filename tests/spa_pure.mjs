@@ -646,5 +646,17 @@ eq(taste.applyTasteBoost({title:"Strong"},picks,false).tasteBoost,0,"same-named 
   eq(await loader({title:"Booksmart",meta:card},false),card,"a row with its card attached uses it");
   eq(calls.length,before,"a row with its card attached makes no request");
 }
+{
+  const shown=new Function(`${extract("freshShown")} return freshShown;`)();
+  const f=n=>({media_type:"movie",title:"f"+n}), s=n=>({media_type:"tv",title:"s"+n});
+  const names=items=>shown(items).map(x=>x.title).join(" ");
+  eq(names([s(1),f(1),f(2),f(3),s(2),s(3)]),"f1 f2 s1 s2","fresh picks: two films, then two series");
+  eq(names([f(1),f(2),f(3),f(4),f(5),s(1)]),"f1 f2 f3 s1","fresh picks: films fill in for missing series");
+  eq(names([f(1),s(1),s(2),s(3),s(4)]),"f1 s1 s2 s3","fresh picks: series fill in for missing films");
+  eq(names([f(1)]),"f1","fresh picks: a short list shows what there is");
+  const line=new Function("fmtDate",`${extract("freshMetaLine")} return freshMetaLine;`)(d=>d?"Nov 24":"");
+  eq(line({media_type:"movie",rt:97,date:"2026-11-24"}),"Movie · 🍅 97 · streaming Nov 24","fresh picks: a film says when it reached streaming");
+  eq(line({media_type:"tv",rt:99,date:""}),"New series · 🍅 99","fresh picks: no date, no trailing words");
+}
 console.log(failed === 0 ? "ALL PASS" : `${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

@@ -349,3 +349,9 @@ from which selector list is easier to append to.
 - Stack Overflow, *300 ms :active delay / touch-action: manipulation* — https://stackoverflow.com/questions/71676756/
 - Atticus Li, *Psychology of Loading States* — https://atticusli.com/blog/posts/psychology-loading-states-perceived-performance/
 - Vibe Coder, *Skeleton Screens & Loading Indicators Pattern Guide* — https://blog.vibecoder.me/skeleton-screens-loading-indicators-patterns
+
+### 8.2 Room above every section heading (2026-12-07)
+
+Each section reads as its own block: `--section-gap` (2.2rem) above every section heading,
+on every page. The first section on Home stays at the top. A new section uses the existing
+heading classes (`.rlab` inside `.following`, or `.twhead`) and inherits it.

@@ -4,6 +4,7 @@ mod cast;
 mod config;
 mod disk;
 mod following;
+mod fresh;
 mod hls_cache;
 mod library_origin;
 mod pick;

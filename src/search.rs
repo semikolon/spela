@@ -611,6 +611,47 @@ impl SearchEngine {
         None
     }
 
+    /// The TMDB entry behind a title on one of Rotten Tomatoes' lists, with the people
+    /// who made it. `year` steers between same-named titles. `None` when TMDB has no
+    /// confident match, since a wrong card is worse than a missing one.
+    pub async fn fresh_lookup(
+        &self,
+        title: &str,
+        is_tv: bool,
+        year: Option<u32>,
+    ) -> Option<Lookup> {
+        if self.tmdb_key.is_empty() {
+            return None;
+        }
+        let kind = if is_tv { "tv" } else { "movie" };
+        let get = |url: String| async move {
+            self.client
+                .get(url)
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+                .await
+                .ok()?
+                .json::<Value>()
+                .await
+                .ok()
+        };
+        let found = get(format!(
+            "https://api.themoviedb.org/3/search/{}?query={}&api_key={}",
+            kind,
+            urlencoded(title),
+            self.tmdb_key
+        ))
+        .await?;
+        let refs: Vec<&Value> = found["results"].as_array()?.iter().collect();
+        let id = pick_best_tmdb_candidate(&refs, title, year)?["id"].as_u64()?;
+        let details = get(format!(
+            "https://api.themoviedb.org/3/{}/{}?api_key={}&append_to_response=external_ids,credits",
+            kind, id, self.tmdb_key
+        ))
+        .await?;
+        lookup_from_details(&details, is_tv)
+    }
+
     pub async fn title_meta(
         &self,
         title: &str,
@@ -4504,6 +4545,65 @@ fn pick_best_tmdb_candidate(
     }
 }
 
+/// What `fresh_lookup` reads out of a TMDB detail reply.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lookup {
+    pub tmdb_id: u64,
+    pub title: String,
+    pub original_title: String,
+    /// Release date of a film, first air date of a series (`YYYY-MM-DD`).
+    pub date: String,
+    pub imdb_id: Option<String>,
+    pub genres: Vec<String>,
+    pub original_language: Option<String>,
+    pub overview: Option<String>,
+    /// Director or creators, then the first three of the cast.
+    pub people: Vec<String>,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+}
+
+fn lookup_from_details(d: &Value, is_tv: bool) -> Option<Lookup> {
+    let names = |list: &Value, keep: &dyn Fn(&Value) -> bool, n: usize| -> Vec<String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| keep(p))
+            .filter_map(|p| p["name"].as_str().map(String::from))
+            .take(n)
+            .collect()
+    };
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
+    let mut people = if is_tv {
+        names(&d["created_by"], &|_| true, 2)
+    } else {
+        names(
+            &d["credits"]["crew"],
+            &|p| p["job"].as_str() == Some("Director"),
+            2,
+        )
+    };
+    people.extend(names(&d["credits"]["cast"], &|_| true, 3));
+    let (title_key, original_key, date_key) = if is_tv {
+        ("name", "original_name", "first_air_date")
+    } else {
+        ("title", "original_title", "release_date")
+    };
+    Some(Lookup {
+        tmdb_id: d["id"].as_u64()?,
+        title: text(&d[title_key])?,
+        original_title: text(&d[original_key]).unwrap_or_default(),
+        date: text(&d[date_key])?,
+        imdb_id: text(&d["external_ids"]["imdb_id"]),
+        genres: names(&d["genres"], &|_| true, 8),
+        original_language: text(&d["original_language"]),
+        overview: text(&d["overview"]),
+        people,
+        poster_url: tmdb_poster_url(d["poster_path"].as_str()),
+        backdrop_url: tmdb_backdrop_url(d["backdrop_path"].as_str()),
+    })
+}
+
 fn tmdb_poster_url(poster_path: Option<&str>) -> Option<String> {
     let path = poster_path?.trim();
     if path.is_empty() {
@@ -5211,6 +5311,24 @@ mod tests {
         assert_eq!(
             url.as_deref(),
             Some("https://image.tmdb.org/t/p/w500/some-name_with.dots-and_underscores.png")
+        );
+    }
+
+    #[test]
+    fn a_recorded_series_reply_gives_what_the_fresh_list_needs() {
+        let d: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/tmdb/slow_horses_tv_details.json"
+        ))
+        .unwrap();
+        let l = lookup_from_details(&d, true).unwrap();
+        assert_eq!((l.tmdb_id, l.title.as_str()), (95480, "Slow Horses"));
+        assert_eq!(l.date, "2022-04-01");
+        assert!(l.imdb_id.as_deref().unwrap().starts_with("tt"));
+        assert!(l.people.contains(&"Gary Oldman".to_string()));
+        assert!(l.genres.contains(&"Crime".to_string()));
+        assert!(
+            lookup_from_details(&d, false).is_none(),
+            "a series reply is not a film"
         );
     }
 
