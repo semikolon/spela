@@ -611,44 +611,113 @@ impl SearchEngine {
         None
     }
 
-    /// The TMDB entry behind a title on one of Rotten Tomatoes' lists, with the people
-    /// who made it. `year` steers between same-named titles. `None` when TMDB has no
-    /// confident match, since a wrong card is worse than a missing one.
-    pub async fn fresh_lookup(
+    /// TMDB ids from `/discover` for the fresh list, in TMDB's order. Errors never carry
+    /// the URL, which holds the key.
+    pub async fn discover_ids(
         &self,
-        title: &str,
         is_tv: bool,
-        year: Option<u32>,
-    ) -> Option<Lookup> {
-        if self.tmdb_key.is_empty() {
-            return None;
-        }
+        filters: &[(&str, String)],
+        pages: u32,
+    ) -> Result<Vec<u64>, String> {
         let kind = if is_tv { "tv" } else { "movie" };
-        let get = |url: String| async move {
-            self.client
-                .get(url)
-                .timeout(std::time::Duration::from_secs(15))
+        let mut ids = Vec::new();
+        for page in 1..=pages {
+            let reply: Value = self
+                .client
+                .get(format!("https://api.themoviedb.org/3/discover/{kind}"))
+                .query(filters)
+                .query(&[
+                    ("page", page.to_string()),
+                    ("api_key", self.tmdb_key.clone()),
+                ])
+                .timeout(std::time::Duration::from_secs(20))
                 .send()
                 .await
-                .ok()?
-                .json::<Value>()
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| format!("TMDB did not answer: {}", e.without_url()))?
+                .json()
                 .await
-                .ok()
-        };
-        let found = get(format!(
-            "https://api.themoviedb.org/3/search/{}?query={}&api_key={}",
-            kind,
-            urlencoded(title),
-            self.tmdb_key
-        ))
-        .await?;
-        let refs: Vec<&Value> = found["results"].as_array()?.iter().collect();
-        let id = pick_best_tmdb_candidate(&refs, title, year)?["id"].as_u64()?;
-        let details = get(format!(
-            "https://api.themoviedb.org/3/{}/{}?api_key={}&append_to_response=external_ids,credits",
-            kind, id, self.tmdb_key
-        ))
-        .await?;
+                .map_err(|e| format!("TMDB did not answer: {}", e.without_url()))?;
+            ids.extend(
+                reply["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r["id"].as_u64()),
+            );
+            if u64::from(page) >= reply["total_pages"].as_u64().unwrap_or(0) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        }
+        Ok(ids)
+    }
+
+    /// MDBList's batch lookup, 200 titles a request: ratings for each.
+    pub async fn mdblist_batch(&self, is_tv: bool, ids: &[u64]) -> Result<Vec<Value>, String> {
+        if self.mdblist_key.is_empty() {
+            return Err("no MDBList key, so no Rotten Tomatoes scores".into());
+        }
+        let kind = if is_tv { "show" } else { "movie" };
+        let mut all = Vec::new();
+        for chunk in ids.chunks(200) {
+            let ids: Vec<String> = chunk.iter().map(u64::to_string).collect();
+            let reply: Value = self
+                .client
+                .post(format!("https://api.mdblist.com/tmdb/{kind}"))
+                .query(&[("apikey", &self.mdblist_key)])
+                .header(reqwest::header::USER_AGENT, crate::fresh::USER_AGENT)
+                .json(&json!({ "ids": ids }))
+                .timeout(std::time::Duration::from_secs(40))
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| format!("MDBList did not answer: {}", e.without_url()))?
+                .json()
+                .await
+                .map_err(|e| format!("MDBList did not answer: {}", e.without_url()))?;
+            match reply {
+                Value::Array(titles) => all.extend(titles),
+                _ => return Err("MDBList sent no list of titles".into()),
+            }
+        }
+        Ok(all)
+    }
+
+    /// The digital release date MDBList holds for a film, for when TMDB has none.
+    pub async fn mdblist_digital_date(&self, tmdb_id: u64) -> Option<String> {
+        let reply: Value = self
+            .client
+            .get(format!("https://api.mdblist.com/tmdb/movie/{tmdb_id}"))
+            .query(&[("apikey", &self.mdblist_key)])
+            .header(reqwest::header::USER_AGENT, crate::fresh::USER_AGENT)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        reply["released_digital"].as_str().map(String::from)
+    }
+
+    /// One title's TMDB details, with the people who made it and its release dates.
+    pub async fn fresh_details(&self, tmdb_id: u64, is_tv: bool) -> Option<Lookup> {
+        let kind = if is_tv { "tv" } else { "movie" };
+        let details: Value = self
+            .client
+            .get(format!("https://api.themoviedb.org/3/{kind}/{tmdb_id}"))
+            .query(&[
+                ("api_key", self.tmdb_key.as_str()),
+                ("append_to_response", "external_ids,credits,release_dates"),
+            ])
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
         lookup_from_details(&details, is_tv)
     }
 
@@ -4545,14 +4614,15 @@ fn pick_best_tmdb_candidate(
     }
 }
 
-/// What `fresh_lookup` reads out of a TMDB detail reply.
+/// What `fresh_details` reads out of a TMDB detail reply.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Lookup {
     pub tmdb_id: u64,
     pub title: String,
-    pub original_title: String,
     /// Release date of a film, first air date of a series (`YYYY-MM-DD`).
     pub date: String,
+    /// Films: the first day it could be bought or streamed at home (US digital release).
+    pub released_home: Option<String>,
     pub imdb_id: Option<String>,
     pub genres: Vec<String>,
     pub original_language: Option<String>,
@@ -4584,16 +4654,27 @@ fn lookup_from_details(d: &Value, is_tv: bool) -> Option<Lookup> {
         )
     };
     people.extend(names(&d["credits"]["cast"], &|_| true, 3));
-    let (title_key, original_key, date_key) = if is_tv {
-        ("name", "original_name", "first_air_date")
+    let (title_key, date_key) = if is_tv {
+        ("name", "first_air_date")
     } else {
-        ("title", "original_title", "release_date")
+        ("title", "release_date")
     };
+    // TMDB release type 4 is digital. The earliest one: a re-release years later is not
+    // news.
+    let released_home = d["release_dates"]["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|country| country["iso_3166_1"] == "US")
+        .flat_map(|country| country["release_dates"].as_array().into_iter().flatten())
+        .filter(|r| r["type"] == 4)
+        .filter_map(|r| r["release_date"].as_str()?.get(0..10).map(String::from))
+        .min();
     Some(Lookup {
         tmdb_id: d["id"].as_u64()?,
         title: text(&d[title_key])?,
-        original_title: text(&d[original_key]).unwrap_or_default(),
         date: text(&d[date_key])?,
+        released_home,
         imdb_id: text(&d["external_ids"]["imdb_id"]),
         genres: names(&d["genres"], &|_| true, 8),
         original_language: text(&d["original_language"]),
@@ -5330,6 +5411,18 @@ mod tests {
             lookup_from_details(&d, false).is_none(),
             "a series reply is not a film"
         );
+    }
+
+    #[test]
+    fn a_recorded_film_reply_gives_its_first_day_at_home() {
+        let d: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/fresh/tmdb_movie_details.json"
+        ))
+        .unwrap();
+        let l = lookup_from_details(&d, false).unwrap();
+        assert_eq!((l.title.as_str(), l.date.as_str()), ("Fjord", "2026-06-13"));
+        assert_eq!(l.released_home.as_deref(), Some("2026-11-24"));
+        assert!(l.people.contains(&"Cristian Mungiu".to_string()));
     }
 
     #[test]

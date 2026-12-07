@@ -1,21 +1,25 @@
-//! "Fresh on Rotten Tomatoes": the newest films and series critics rate 90% or higher,
-//! read from RT's browse pages by code and sorted to the owner's taste (2026-12-07,
-//! "I'd just like to not have to surf around on RT for anything new and promising").
+//! "Fresh on Rotten Tomatoes": new films and series that critics rate 90% or higher,
+//! gathered by code and sorted to the owner's taste (2026-12-07, "I'd just like to not
+//! have to surf around on RT for anything new and promising").
 //!
-//! This is the pure half: reading the pages, the filters, the taste question and the
-//! ordering. The fetching, the TMDB lookups and the endpoints live in `server.rs`.
+//! The candidates are every recent title TMDB has votes for; their Rotten Tomatoes scores
+//! and review counts come from MDBList, which spela already asks per title. Rotten Tomatoes'
+//! own list pages are not read: their terms forbid it, and the site refused the server's
+//! requests with 403 the first evening this ran.
 //!
-//! Rotten Tomatoes' terms forbid automated collection (see
-//! `docs/rt_score_fetch_research_2026-07-13.md`); the owner asked for it anyway, for a
-//! private remote. So the browse pages (which robots.txt allows) are read three requests
-//! a day, under an honest user agent.
+//! This is the pure half: what to ask for, the filters, the taste question and the
+//! ordering. The requests and the endpoints live in `search.rs` and `server.rs`.
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The critics' score a title needs to be listed at all.
-pub const MIN_SCORE: u8 = 90;
+pub const MIN_SCORE: u64 = 90;
+/// Fewest reviews behind that score: 100% from six reviews is not a verdict. Series
+/// collect far fewer reviews than films.
+const MIN_REVIEWS_FILM: u64 = 20;
+const MIN_REVIEWS_SERIES: u64 = 10;
 /// A film counts as new this long after it reached streaming.
 pub const FILM_WINDOW_DAYS: i64 = 90;
 /// A series counts as new this long after its FIRST episode. Returning seasons of older
@@ -23,165 +27,75 @@ pub const FILM_WINDOW_DAYS: i64 = 90;
 pub const SERIES_WINDOW_DAYS: i64 = 180;
 /// Most of each kind kept, so that dismissing one reveals the next.
 pub const KEEP_PER_KIND: usize = 16;
+/// A film that premiered longer ago than this is not news, whenever it reached streaming.
+const FILM_PREMIERE_DAYS: i64 = 365;
+/// Most pages of 20 asked of TMDB per kind, above what the filters below match today.
+pub const DISCOVER_PAGES: u32 = 80;
 pub const USER_AGENT: &str = "spela/3 (private media remote)";
 
-/// `(url, is_tv)`. `?page=N` renders the first N pages in one reply. Films are the
-/// certified-fresh releases at home, newest first. RT offers no certified list for series,
-/// so those come from the fresh lists, by latest episode and by popularity.
-pub const LISTS: [(&str, bool); 3] = [
-    (
-        "https://www.rottentomatoes.com/browse/movies_at_home/critics:certified_fresh~sort:newest?page=3",
-        false,
-    ),
-    (
-        "https://www.rottentomatoes.com/browse/tv_series_browse/critics:fresh~sort:newest?page=4",
-        true,
-    ),
-    (
-        "https://www.rottentomatoes.com/browse/tv_series_browse/critics:fresh~sort:popular?page=3",
-        true,
-    ),
-];
-
-/// One tile of a browse page.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tile {
-    pub path: String,
-    pub title: String,
-    pub score: u8,
-    /// "Streaming Dec 4, 2026" on films, "Latest Episode: Dec 07" on series, or nothing.
-    pub date_line: Option<String>,
-}
-
-fn after<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
-    s.find(marker).map(|i| &s[i + marker.len()..])
-}
-
-/// The text of the element whose opening tag holds `marker`.
-fn element_text(segment: &str, marker: &str) -> Option<String> {
-    let rest = after(segment, marker)?;
-    let body = after(rest, ">")?;
-    let end = body.find('<')?;
-    let text = unescape(body[..end].trim());
-    (!text.is_empty()).then_some(text)
-}
-
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let Some(end) = rest.find(';').filter(|e| *e <= 8) else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let name = &rest[1..end];
-        let ch = match name {
-            "amp" => Some('&'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            _ => name
-                .strip_prefix("#x")
-                .and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| name.strip_prefix('#').and_then(|d| d.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match ch {
-            Some(c) => out.push(c),
-            None => out.push_str(&rest[..=end]),
-        }
-        rest = &rest[end + 1..];
+/// What TMDB's `/discover` is asked: films that premiered in the last year, or series
+/// whose first episode is in their window, with enough votes on TMDB that critics are
+/// likely to have reviewed them. Asking by popularity alone would drop the small foreign
+/// films, which are much of the point.
+pub fn discover_filters(is_tv: bool, today: NaiveDate) -> Vec<(&'static str, String)> {
+    let back = |days| (today - chrono::Duration::days(days)).to_string();
+    let mut q = vec![
+        ("sort_by", "popularity.desc".to_string()),
+        ("include_adult", "false".to_string()),
+    ];
+    if is_tv {
+        q.push(("first_air_date.gte", back(SERIES_WINDOW_DAYS)));
+        q.push(("first_air_date.lte", today.to_string()));
+        q.push(("vote_count.gte", "5".to_string()));
+        // Kids, News, Reality, Soap, Talk
+        q.push((
+            "without_genres",
+            "10762,10763,10764,10766,10767".to_string(),
+        ));
+    } else {
+        q.push(("primary_release_date.gte", back(FILM_PREMIERE_DAYS)));
+        q.push(("primary_release_date.lte", today.to_string()));
+        q.push(("vote_count.gte", "10".to_string()));
     }
-    out.push_str(rest);
-    out
+    q
 }
 
-/// Every scored tile on a browse page. A page that yields none has changed its layout
-/// (or is not a browse page), which the caller reports rather than shows as "nothing new".
-pub fn parse_browse(html: &str) -> Vec<Tile> {
-    html.split("data-media-url=\"")
-        .skip(1)
-        .filter_map(|segment| {
-            let path = segment[..segment.find('"')?].to_string();
-            let title = element_text(segment, "data-qa=\"discovery-media-list-item-title\"")?;
-            let score = element_text(segment, "slot=\"criticsScore\"")?
-                .trim_end_matches('%')
-                .parse()
-                .ok()?;
-            Some(Tile {
-                path,
-                title,
-                score,
-                date_line: element_text(
-                    segment,
-                    "data-qa=\"discovery-media-list-item-start-date\"",
-                ),
+/// A title whose score clears the bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scored {
+    pub tmdb_id: u64,
+    pub rt: u8,
+    pub rt_url: String,
+}
+
+/// The titles of an MDBList batch reply with a high enough score from enough critics.
+pub fn well_scored(batch: &[Value], is_tv: bool) -> Vec<Scored> {
+    let min_reviews = if is_tv {
+        MIN_REVIEWS_SERIES
+    } else {
+        MIN_REVIEWS_FILM
+    };
+    batch
+        .iter()
+        .filter_map(|title| {
+            let rt = title["ratings"]
+                .as_array()?
+                .iter()
+                .find(|r| r["source"] == "tomatoes")?;
+            let score = rt["score"].as_u64()?;
+            if score < MIN_SCORE || rt["votes"].as_u64().unwrap_or(0) < min_reviews {
+                return None;
+            }
+            Some(Scored {
+                tmdb_id: title["ids"]["tmdb"].as_u64()?,
+                rt: u8::try_from(score).ok()?,
+                rt_url: rt["url"]
+                    .as_str()
+                    .map(|path| format!("https://www.rottentomatoes.com{path}"))
+                    .unwrap_or_default(),
             })
         })
         .collect()
-}
-
-fn streaming_date(line: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(line.strip_prefix("Streaming ")?.trim(), "%b %d, %Y").ok()
-}
-
-/// RT disambiguates a reused title with a year at the end of the path (`/m/atonement_2026`).
-fn path_year(path: &str) -> Option<u32> {
-    let last = path.rsplit('_').next()?;
-    (last.len() == 4)
-        .then(|| last.parse().ok())
-        .flatten()
-        .filter(|y| (1900..2100).contains(y))
-}
-
-/// A tile worth looking up.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Candidate {
-    pub title: String,
-    pub is_tv: bool,
-    pub score: u8,
-    pub path: String,
-    /// Films only: the day it reached streaming.
-    pub streaming: Option<NaiveDate>,
-    pub year_hint: Option<u32>,
-}
-
-/// The tiles that clear the score bar and, for films, are already out and recent. A series'
-/// age is not on the page, so it is checked after the lookup.
-pub fn candidates(pages: &[(Vec<Tile>, bool)], today: NaiveDate) -> Vec<Candidate> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for (tiles, is_tv) in pages {
-        for t in tiles {
-            if t.score < MIN_SCORE || !seen.insert(t.path.clone()) {
-                continue;
-            }
-            let streaming = t.date_line.as_deref().and_then(streaming_date);
-            if !is_tv {
-                match streaming {
-                    Some(d) if within(d, today, FILM_WINDOW_DAYS) => {}
-                    _ => continue,
-                }
-            }
-            out.push(Candidate {
-                title: t.title.clone(),
-                is_tv: *is_tv,
-                score: t.score,
-                path: t.path.clone(),
-                streaming: if *is_tv { None } else { streaming },
-                year_hint: path_year(&t.path).or_else(|| {
-                    streaming
-                        .filter(|_| !is_tv)
-                        .map(|d| chrono::Datelike::year(&d) as u32)
-                }),
-            });
-        }
-    }
-    out
 }
 
 /// Has happened, and no longer ago than `days`.
@@ -208,7 +122,7 @@ pub struct FreshItem {
     pub media_type: String,
     pub title: String,
     pub year: Option<u32>,
-    /// The critics' score on RT's list.
+    /// Rotten Tomatoes' critics score.
     pub rt: u8,
     pub rt_url: String,
     /// Films: the day it reached streaming. Series: its first episode. `YYYY-MM-DD`.
@@ -372,11 +286,11 @@ pub struct FreshStore {
 mod tests {
     use super::*;
 
-    // Tiles copied verbatim from the two browse pages, fetched 2026-12-07.
-    const FILMS: &str = include_str!("../tests/fixtures/rt/browse_films.html");
-    const SERIES: &str = include_str!("../tests/fixtures/rt/browse_series.html");
-    // A real reply from the decision model to `fit_request`, recorded 2026-12-07.
-    const FIT_REPLY: &str = include_str!("../tests/fixtures/rt/snap_fit_reply.json");
+    // Entries from real MDBList batch replies, recorded 2026-12-07.
+    const FILMS: &str = include_str!("../tests/fixtures/fresh/mdblist_batch_films.json");
+    const SERIES: &str = include_str!("../tests/fixtures/fresh/mdblist_batch_series.json");
+    // A real reply from the decision model to `fit_request`, recorded the same day.
+    const FIT_REPLY: &str = include_str!("../tests/fixtures/fresh/snap_fit_reply.json");
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
@@ -394,40 +308,25 @@ mod tests {
     }
 
     #[test]
-    fn a_real_browse_page_gives_titles_scores_and_dates() {
-        let films = parse_browse(FILMS);
-        let titles: Vec<&str> = films.iter().map(|t| t.title.as_str()).collect();
-        assert_eq!(
-            titles,
-            ["Clayface", "Wildwood", "Case 137", "California Schemin'"]
-        );
-        assert_eq!(films[1].score, 97);
-        assert_eq!(films[1].path, "/m/wildwood");
-        assert_eq!(films[2].date_line.as_deref(), Some("Streaming Dec 4, 2026"));
-        let series = parse_browse(SERIES);
-        assert!(!series.is_empty());
-        assert!(series[0]
-            .date_line
-            .as_deref()
-            .unwrap()
-            .starts_with("Latest Episode:"));
-        assert!(parse_browse("<html><body>Access denied</body></html>").is_empty());
+    fn a_score_needs_enough_reviews_behind_it() {
+        let films: Vec<Value> = serde_json::from_str(FILMS).unwrap();
+        let got = well_scored(&films, false);
+        assert_eq!(got.len(), 2, "both films clear 90% with many reviews");
+        assert_eq!((got[0].tmdb_id, got[0].rt), (1401459, 91));
+        assert_eq!(got[0].rt_url, "https://www.rottentomatoes.com/m/fjord");
+        // Cupertino has 37 reviews; Adventure Time: Side Quests only 7, at 100%.
+        let series: Vec<Value> = serde_json::from_str(SERIES).unwrap();
+        let scores: Vec<u8> = well_scored(&series, true).iter().map(|s| s.rt).collect();
+        assert_eq!(scores, [100]);
+        assert!(well_scored(&[json!({"title": "no ratings"})], false).is_empty());
     }
 
     #[test]
-    fn candidates_are_out_recent_and_scored_90_or_more() {
-        let pages = vec![(parse_browse(FILMS), false), (parse_browse(FILMS), false)];
-        let got = candidates(&pages, day("2026-12-07"));
-        let titles: Vec<&str> = got.iter().map(|c| c.title.as_str()).collect();
-        // Clayface is 77% and not out until the 8th; Wildwood is out on the 8th too.
-        // The second copy of the page adds nothing.
-        assert_eq!(titles, ["Case 137", "California Schemin'"]);
-        assert_eq!(got[0].year_hint, Some(2025), "the year in the path wins");
-        assert_eq!(got[1].year_hint, Some(2026), "else the streaming year");
-        assert!(
-            candidates(&pages, day("2027-06-01")).is_empty(),
-            "old releases drop out"
-        );
+    fn discover_asks_for_the_window_of_each_kind() {
+        let q = discover_filters(false, day("2026-12-07"));
+        assert!(q.contains(&("primary_release_date.gte", "2025-12-07".to_string())));
+        let q = discover_filters(true, day("2026-12-07"));
+        assert!(q.contains(&("first_air_date.gte", "2026-06-10".to_string())));
     }
 
     #[test]

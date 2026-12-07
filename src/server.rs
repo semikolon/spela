@@ -660,7 +660,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         });
     }
 
-    // Fresh on Rotten Tomatoes (see fresh.rs): read the lists again once the stored
+    // Fresh on Rotten Tomatoes (see fresh.rs): gather the list again once the stored
     // answer is a day old. Soon after the first start ever, when there is nothing to show.
     {
         let fresh_state = state.clone();
@@ -9266,88 +9266,67 @@ impl KnownTitles {
     }
 }
 
-/// Read Rotten Tomatoes' lists, look the candidates up, ask the decision model how well
-/// each fits, and store the lot. An `Err` leaves the previous list standing.
+/// Gather new releases and their scores, look the good ones up, ask the decision model
+/// how well each fits, and store the lot. An `Err` leaves the previous list standing.
 async fn refresh_fresh_picks(state: &SharedState) -> Result<usize, String> {
-    let client = reqwest::Client::builder()
-        .user_agent(fresh::USER_AGENT)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut pages = Vec::new();
-    for (url, is_tv) in fresh::LISTS {
-        let html = client
-            .get(url)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("Rotten Tomatoes did not answer: {e}"))?
-            .text()
-            .await
-            .map_err(|e| format!("Rotten Tomatoes did not answer: {e}"))?;
-        let tiles = fresh::parse_browse(&html);
-        if tiles.is_empty() {
-            return Err("no titles found on a Rotten Tomatoes list: the page has changed".into());
-        }
-        pages.push((tiles, is_tv));
-    }
+    let engine = &state.search_engine;
     let today = chrono::Local::now().date_naive();
     let known = KnownTitles::load(state);
     let mut items: Vec<fresh::FreshItem> = Vec::new();
-    for c in fresh::candidates(&pages, today) {
-        if known.has(&c.title, None) {
-            continue;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let Some(m) = state
-            .search_engine
-            .fresh_lookup(&c.title, c.is_tv, c.year_hint)
-            .await
-        else {
-            continue;
-        };
-        // The same title on both sides, or it is a different work.
-        let wanted = pick::norm_title(&c.title);
-        if pick::norm_title(&m.title) != wanted && pick::norm_title(&m.original_title) != wanted {
-            continue;
-        }
-        let Ok(date) = chrono::NaiveDate::parse_from_str(&m.date, "%Y-%m-%d") else {
-            continue;
-        };
-        let shown_date = match c.streaming {
-            // A film's streaming release follows its premiere by days to a couple of
-            // years. Outside that, TMDB's match is an older namesake.
-            Some(streaming) if (-60..=900).contains(&(streaming - date).num_days()) => streaming,
-            Some(_) => continue,
-            None if fresh::within(date, today, fresh::SERIES_WINDOW_DAYS) => date,
-            None => continue,
-        };
-        if fresh::is_unwanted_kind(&m.genres) || known.has(&m.title, m.imdb_id.as_deref()) {
-            continue;
-        }
-        let item = fresh::FreshItem {
-            tmdb_id: m.tmdb_id,
-            media_type: if c.is_tv { "tv" } else { "movie" }.into(),
-            year: m.date.get(0..4).and_then(|y| y.parse().ok()),
-            title: m.title,
-            rt: c.score,
-            rt_url: format!("https://www.rottentomatoes.com{}", c.path),
-            date: shown_date.format("%Y-%m-%d").to_string(),
-            imdb_id: m.imdb_id,
-            genres: m.genres,
-            original_language: m.original_language,
-            overview: m.overview,
-            people: m.people,
-            poster_url: m.poster_url,
-            backdrop_url: m.backdrop_url,
-            fit: None,
-        };
-        if !items.iter().any(|i| i.key() == item.key()) {
-            items.push(item);
+    for is_tv in [false, true] {
+        let filters = fresh::discover_filters(is_tv, today);
+        let ids = engine
+            .discover_ids(is_tv, &filters, fresh::DISCOVER_PAGES)
+            .await?;
+        let scores = engine.mdblist_batch(is_tv, &ids).await?;
+        for scored in fresh::well_scored(&scores, is_tv) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let Some(m) = engine.fresh_details(scored.tmdb_id, is_tv).await else {
+                continue;
+            };
+            // Not worth the further lookups when it is already his or never wanted.
+            if fresh::is_unwanted_kind(&m.genres) || known.has(&m.title, m.imdb_id.as_deref()) {
+                continue;
+            }
+            let (since, window) = if is_tv {
+                (Some(m.date.clone()), fresh::SERIES_WINDOW_DAYS)
+            } else {
+                let home = match m.released_home.clone() {
+                    Some(day) => Some(day),
+                    None => engine.mdblist_digital_date(scored.tmdb_id).await,
+                };
+                (home, fresh::FILM_WINDOW_DAYS)
+            };
+            // A film with no known day at home is left out: it may only be in cinemas.
+            let Some(since) =
+                since.and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+            else {
+                continue;
+            };
+            if !fresh::within(since, today, window) {
+                continue;
+            }
+            items.push(fresh::FreshItem {
+                tmdb_id: m.tmdb_id,
+                media_type: if is_tv { "tv" } else { "movie" }.into(),
+                year: m.date.get(0..4).and_then(|y| y.parse().ok()),
+                title: m.title,
+                rt: scored.rt,
+                rt_url: scored.rt_url,
+                date: since.format("%Y-%m-%d").to_string(),
+                imdb_id: m.imdb_id,
+                genres: m.genres,
+                original_language: m.original_language,
+                overview: m.overview,
+                people: m.people,
+                poster_url: m.poster_url,
+                backdrop_url: m.backdrop_url,
+                fit: None,
+            });
         }
     }
     if items.is_empty() {
-        return Err("none of the listed titles could be looked up".into());
+        return Err("no new title with a high enough score was found".into());
     }
     ask_fit(&known.app, &mut items).await;
     fresh::sort_items(&mut items, today);

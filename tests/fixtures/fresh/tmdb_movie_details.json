@@ -1,0 +1,341 @@
+{
+ "adult": false,
+ "backdrop_path": "/iPVAMaI0W4lr7Rl56m0H388eR5.jpg",
+ "belongs_to_collection": null,
+ "budget": 4750000,
+ "genres": [
+  {
+   "id": 18,
+   "name": "Drama"
+  }
+ ],
+ "homepage": "https://www.neonrated.com/film/fjord",
+ "id": 1401459,
+ "imdb_id": "tt35410859",
+ "origin_country": [
+  "RO"
+ ],
+ "original_language": "ro",
+ "original_title": "Fjord",
+ "overview": "Following the deaths of Mihai's parents, Mihai and Lisbet Gheorghiu leave their life behind in Romania and move with their children to a remote village in Norway, hoping to rebuild their lives near Lisbet's family. There, they grow close to their neighbors, the Halbergs, whose warmth gives them hope for a fresh start. But the fragile peace begins to unravel when the Gheorghiu family’s young daughter, Elia, arrives at school covered in bruises.",
+ "popularity": 19.2058,
+ "poster_path": "/3PPPIeSdeivjUn3O9RahGiaJ9b8.jpg",
+ "production_countries": [
+  {
+   "iso_3166_1": "RO",
+   "name": "Romania"
+  },
+  {
+   "iso_3166_1": "NO",
+   "name": "Norway"
+  },
+  {
+   "iso_3166_1": "FR",
+   "name": "France"
+  },
+  {
+   "iso_3166_1": "FI",
+   "name": "Finland"
+  },
+  {
+   "iso_3166_1": "DK",
+   "name": "Denmark"
+  },
+  {
+   "iso_3166_1": "SE",
+   "name": "Sweden"
+  },
+  {
+   "iso_3166_1": "US",
+   "name": "United States"
+  }
+ ],
+ "release_date": "2026-06-13",
+ "revenue": 3618852,
+ "runtime": 147,
+ "softcore": false,
+ "spoken_languages": [
+  {
+   "english_name": "English",
+   "iso_639_1": "en",
+   "name": "English"
+  },
+  {
+   "english_name": "Norwegian",
+   "iso_639_1": "no",
+   "name": "Norsk"
+  },
+  {
+   "english_name": "Romanian",
+   "iso_639_1": "ro",
+   "name": "Română"
+  },
+  {
+   "english_name": "Swedish",
+   "iso_639_1": "sv",
+   "name": "Svenska"
+  }
+ ],
+ "status": "Released",
+ "tagline": "When does protection become control?",
+ "title": "Fjord",
+ "video": false,
+ "vote_average": 7.33,
+ "vote_count": 212,
+ "external_ids": {
+  "imdb_id": "tt35410859",
+  "wikidata_id": "Q137652478",
+  "facebook_id": null,
+  "instagram_id": null,
+  "twitter_id": null
+ },
+ "credits": {
+  "cast": [
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 60898,
+    "known_for_department": "Acting",
+    "name": "Sebastian Stan",
+    "original_name": "Sebastian Stan",
+    "popularity": 5.039,
+    "profile_path": "/mLqE91qUnE8fbfMvsXD7BcWJKNK.jpg",
+    "cast_id": 2,
+    "character": "Mihai Gheorghiu",
+    "credit_id": "6778319415521f83d966a6d6",
+    "order": 0
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 1576786,
+    "known_for_department": "Acting",
+    "name": "Renate Reinsve",
+    "original_name": "Renate Reinsve",
+    "popularity": 3.0314,
+    "profile_path": "/q0ljTd4fyFSJKxPgmcrKtdg3HKo.jpg",
+    "cast_id": 3,
+    "character": "Lisbet Gheorghiu",
+    "credit_id": "6786b9b3db4fe022ad4e9dcb",
+    "order": 1
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 1111176,
+    "known_for_department": "Acting",
+    "name": "Lisa Carlehed",
+    "original_name": "Lisa Carlehed",
+    "popularity": 1.0782,
+    "profile_path": "/r6vxXVZfiTgOHumGRtPTQpXQtKz.jpg",
+    "cast_id": 55,
+    "character": "Mia Halberg",
+    "credit_id": "69fbb2188d0979dbb2a643d0",
+    "order": 2
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 79331,
+    "known_for_department": "Acting",
+    "name": "Ellen Dorrit Petersen",
+    "original_name": "Ellen Dorrit Petersen",
+    "popularity": 0.8433,
+    "profile_path": "/ynXvnMlMCCn0Uk6AOwRHLQRF9nZ.jpg",
+    "cast_id": 56,
+    "character": "Gunda",
+    "credit_id": "69fbb2399bc1a9da2fd9a3ef",
+    "order": 3
+   },
+   {
+    "adult": false,
+    "gender": 1,
+    "id": 1310711,
+    "known_for_department": "Acting",
+    "name": "Lisa Loven Kongsli",
+    "original_name": "Lisa Loven Kongsli",
+    "popularity": 0.9524,
+    "profile_path": "/pm5y6qrZqinsYZW0Rud1DjYU4mP.jpg",
+    "cast_id": 23,
+    "character": "Frida",
+    "credit_id": "69b318c001f86b31dfa77189",
+    "order": 4
+   }
+  ],
+  "crew": [
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 20657,
+    "known_for_department": "Directing",
+    "name": "Cristian Mungiu",
+    "original_name": "Cristian Mungiu",
+    "popularity": 0.9989,
+    "profile_path": "/zqw1IxK1L62GaQgot1HymcVOaug.jpg",
+    "credit_id": "675ba94df1bf7a60dff9c53f",
+    "department": "Directing",
+    "job": "Director"
+   },
+   {
+    "adult": false,
+    "gender": 2,
+    "id": 20657,
+    "known_for_department": "Directing",
+    "name": "Cristian Mungiu",
+    "original_name": "Cristian Mungiu",
+    "popularity": 0.9989,
+    "profile_path": "/zqw1IxK1L62GaQgot1HymcVOaug.jpg",
+    "credit_id": "675ba94df1bf7a60dff9c53f",
+    "department": "Directing",
+    "job": "Director"
+   },
+   {
+    "adult": false,
+    "gender": 0,
+    "id": 1554308,
+    "known_for_department": "Camera",
+    "name": "Tudor Vladimir Panduru",
+    "original_name": "Tudor Vladimir Panduru",
+    "popularity": 0.1089,
+    "profile_path": null,
+    "credit_id": "6820cf5e5a0100856da15dd4",
+    "department": "Camera",
+    "job": "Director of Photography"
+   }
+  ]
+ },
+ "release_dates": {
+  "results": [
+   {
+    "iso_3166_1": "SE",
+    "release_dates": [
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Arctic Light Filmfestival",
+      "release_date": "2026-11-19T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "11",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "",
+      "release_date": "2026-10-02T00:00:00.000Z",
+      "type": 3
+     }
+    ]
+   },
+   {
+    "iso_3166_1": "US",
+    "release_dates": [
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "New York Film Festival / Mill Valley Film Festival",
+      "release_date": "2026-10-04T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Aspen Film Festival",
+      "release_date": "2026-10-03T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Telluride Film Festival",
+      "release_date": "2026-09-05T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Hamptons International Film Festival",
+      "release_date": "2026-10-07T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Orcas Island Film Festival / Vermont International Film Festival",
+      "release_date": "2026-10-16T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Santa Fe International Film Festival / Middleburg Film Festival",
+      "release_date": "2026-10-15T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Montclair Film Festival",
+      "release_date": "2026-10-17T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "SCAD Savannah Film Festival",
+      "release_date": "2026-10-25T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "Philadelphia Film Festival",
+      "release_date": "2026-10-18T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "The American French Film Festival",
+      "release_date": "2026-11-05T00:00:00.000Z",
+      "type": 1
+     },
+     {
+      "certification": "R",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "",
+      "release_date": "2026-10-09T00:00:00.000Z",
+      "type": 2
+     },
+     {
+      "certification": "R",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "",
+      "release_date": "2026-10-23T00:00:00.000Z",
+      "type": 3
+     },
+     {
+      "certification": "R",
+      "descriptors": [],
+      "iso_639_1": "",
+      "note": "",
+      "release_date": "2026-11-24T00:00:00.000Z",
+      "type": 4
+     }
+    ]
+   }
+  ]
+ }
+}

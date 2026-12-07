@@ -1797,7 +1797,7 @@ function fillFresh(container,data){
     // A failed refresh is said once the list is two days old, or there is none at all.
     const stale=data.error && (!shown.length || Date.now()/1000-(data.fetched_at||0)>2*86400);
     if(!shown.length && !stale){ container.classList.remove("on"); return; }
-    container.appendChild(el("div",{className:"rlab",textContent:"Fresh on Rotten Tomatoes"}));
+    container.appendChild(el("div",{className:"rlab",textContent:"New, 90%+ on Rotten Tomatoes"}));
     if(stale) container.appendChild(el("div",{className:"freshnote",textContent:"Couldn’t update this list: "+data.error}));
     const list=el("div",{className:"folist recgrid"});
     shown.forEach(x=>list.appendChild(freshItem(x,drop)));
@@ -1890,7 +1890,7 @@ async function renderToWatch(){
   out.innerHTML="";
   const wrap=el("div",{className:"detail"});
   wrap.appendChild(renderPickPanel());
-  // New releases the server reads from Rotten Tomatoes. New episodes of followed
+  // New releases the server gathers with their Rotten Tomatoes scores. New episodes of followed
   // shows are on Home only (2026-12-07).
   const fr=el("div",{className:"following"}); wrap.appendChild(fr);
   fresh.then(f=>fillFresh(fr,f)).catch(()=>{});

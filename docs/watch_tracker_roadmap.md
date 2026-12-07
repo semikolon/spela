@@ -346,6 +346,13 @@ this page (2026-12-07, the owner's ask: not to have to browse RT for what is new
 promising, woven into To-Watch); New Episodes stays on Home. Films take the first row and
 series the second. Returning seasons of older shows are left out on purpose.
 
+The list was first read from Rotten Tomatoes' browse pages. The site refused the server's
+requests (403) on the first evening, and its terms forbid automated reading, so the
+source is TMDB for what is new and MDBList for the scores. This gains the review counts
+(a 100% from seven reviews is not listed) and loses films for which neither service knows
+a day of home release: seen missing on 2026-12-08, a French and a British film that RT
+listed as streaming.
+
 The score is a gate (90% or more), the order is the taste fit. Measured before shipping,
 2026-12-07, SubQ Snap on the owner's own ratings: asked about genre, description and
 language alone (no names), it ranked a loved title above a new highly rated release in

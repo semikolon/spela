@@ -1,0 +1,180 @@
+[
+ {
+  "id": 6870745,
+  "title": "Cupertino",
+  "year": 2026,
+  "released": "2026-10-08",
+  "ids": {
+   "imdb": "tt33270224",
+   "trakt": 304435,
+   "tmdb": 303630,
+   "tvdb": 463435,
+   "mal": null,
+   "mdblist": "439i1"
+  },
+  "type": "show",
+  "language": "en",
+  "ratings": [
+   {
+    "source": "imdb",
+    "value": 7.9,
+    "score": 79,
+    "votes": 3441,
+    "url": 36
+   },
+   {
+    "source": "metacritic",
+    "value": 85,
+    "score": 85,
+    "votes": 20,
+    "url": "/cupertino"
+   },
+   {
+    "source": "metacriticuser",
+    "value": 6.7,
+    "score": 67.0,
+    "votes": 26,
+    "url": null
+   },
+   {
+    "source": "trakt",
+    "value": 84,
+    "score": 84,
+    "votes": 426,
+    "url": null
+   },
+   {
+    "source": "tomatoes",
+    "value": 100,
+    "score": 100,
+    "votes": 37,
+    "url": "/tv/cupertino",
+    "fresh": 1
+   },
+   {
+    "source": "popcorn",
+    "value": 80,
+    "score": 80,
+    "votes": 50,
+    "url": "/tv/cupertino"
+   },
+   {
+    "source": "tmdb",
+    "value": 58,
+    "score": 58,
+    "votes": 36,
+    "url": null
+   },
+   {
+    "source": "letterboxd",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": null
+   },
+   {
+    "source": "rogerebert",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": null
+   },
+   {
+    "source": "myanimelist",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": null
+   }
+  ]
+ },
+ {
+  "id": 5865083,
+  "title": "Adventure Time: Side Quests",
+  "year": 2026,
+  "released": "2026-06-29",
+  "ids": {
+   "imdb": "tt32603995",
+   "trakt": 244064,
+   "tmdb": 256694,
+   "tvdb": 475809,
+   "mal": null,
+   "mdblist": "3hpiz"
+  },
+  "type": "show",
+  "language": "en",
+  "ratings": [
+   {
+    "source": "imdb",
+    "value": 7.1,
+    "score": 71,
+    "votes": 650,
+    "url": 2576
+   },
+   {
+    "source": "metacritic",
+    "value": null,
+    "score": null,
+    "votes": 2,
+    "url": "/adventure-time-side-quests"
+   },
+   {
+    "source": "metacriticuser",
+    "value": null,
+    "score": null,
+    "votes": 3,
+    "url": null
+   },
+   {
+    "source": "trakt",
+    "value": 78,
+    "score": 78,
+    "votes": 115,
+    "url": null
+   },
+   {
+    "source": "tomatoes",
+    "value": 100,
+    "score": 100,
+    "votes": 7,
+    "url": "/tv/adventure_time_side_quests",
+    "fresh": 0
+   },
+   {
+    "source": "popcorn",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": "/tv/adventure_time_side_quests"
+   },
+   {
+    "source": "tmdb",
+    "value": 87,
+    "score": 87,
+    "votes": 34,
+    "url": null
+   },
+   {
+    "source": "letterboxd",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": null
+   },
+   {
+    "source": "rogerebert",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": null
+   },
+   {
+    "source": "myanimelist",
+    "value": null,
+    "score": null,
+    "votes": null,
+    "url": null
+   }
+  ]
+ }
+]
