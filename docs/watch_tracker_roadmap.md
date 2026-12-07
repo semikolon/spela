@@ -333,28 +333,35 @@ To-Watch starts metadata/artwork loading at page load, including below-fold rows
 The shared request queue permits four concurrent metadata lookups, reuses in-flight
 and five-minute cached requests, and retries failed lookups on a subsequent load.
 Matching recommendation identities enrich saved entries to improve request reuse.
-Recommendation requests enter the queue before the lower shelves; following metadata
-does not block the rest of the page. Row backdrops request w780 rather than w1280.
+Recommendation requests enter the queue before the lower shelves. Row backdrops request w780 rather than w1280.
 Rewatch retains viewport-based enrichment; do not generalize eager unbounded
 loading to the whole app. This prefetch downloads metadata/artwork only, never media.
 
-### Fresh on Rotten Tomatoes
+### New, 90%+ on Rotten Tomatoes
 
 The section above Recommended is a list the server builds by itself (`src/fresh.rs`), not
 curation: no rationale text, no rank to maintain. It replaced the New Episodes block on
-this page (2026-12-07, the owner's ask: not to have to browse RT for what is new and
-promising, woven into To-Watch); New Episodes stays on Home. Films take the first row and
-series the second. Returning seasons of older shows are left out on purpose.
+this page; New Episodes stays on Home. The owner's ask, 2026-12-07: *"I'd just like to not
+have to surf around on RT for anything new and promising, I'd like those movies/series to
+be woven in here on the to-watch page"*, and on how it differs from the New pick button:
+*"this is a different automagic listing that isn't as targeted to me I guess"*. So the two
+stay separate: New pick searches the web for one title chosen for him, this list shows what
+critics rate highest among new releases. Films take the first row and series the second.
+Returning seasons of older shows are left out on purpose.
 
-The list was first read from Rotten Tomatoes' browse pages. The site refused the server's
-requests (403) on the first evening, and its terms forbid automated reading, so the
-source is TMDB for what is new and MDBList for the scores. This gains the review counts
-(a 100% from seven reviews is not listed) and loses films for which neither service knows
-a day of home release: seen missing on 2026-12-08, a French and a British film that RT
-listed as streaming.
+Rotten Tomatoes' own pages are not read: the site refuses the server's requests (403) and
+its terms forbid automated reading. Do not work round the refusal. TMDB's `/discover` gives
+the candidates and MDBList's batch lookup (200 titles a request) the scores and review
+counts. The candidates are every title TMDB has at least a few votes for, not its most
+popular: the 200 most popular new films lacked the small foreign films that are much of the
+point (*The Samurai and the Prisoner*, *Late Fame*). MDBList's own lists can filter by
+Rotten Tomatoes score, but only for paying supporters. What this source loses: films whose
+day of home release neither service knows, or knows as earlier than RT's (seen 2026-12-08:
+a British film with no digital date, and a French one whose date was another country's).
+At most 16 of each kind are kept.
 
-The score is a gate (90% or more), the order is the taste fit. Measured before shipping,
-2026-12-07, SubQ Snap on the owner's own ratings: asked about genre, description and
+The score is a gate (90% or more), the order is the taste fit. Measured 2026-12-07,
+SubQ Snap on the owner's own ratings: asked about genre, description and
 language alone (no names), it ranked a loved title above a new highly rated release in
 0.67 to 0.71 of pairs; with names 0.80 to 0.84, which flatters it because the model knows
 the older loved titles and not the new ones. So it is a mild sorter: it reliably pushes
@@ -399,6 +406,6 @@ browser scheduling and caching. The five-minute/256-entry cache is in this page'
 not persistent storage or a server cache change. Prefetch removes the scroll trigger and
 w780 reduces image size, but cold upstream lookups can still take time. No measured
 end-to-end latency improvement is promised. Recommendation metadata is queued before
-saved shelves; `/following` no longer blocks those shelves, but initial rendering still
-awaits `/watchlist` and `/recommendations`. These are deliberate limits, not claims that
+saved shelves. Initial rendering awaits `/watchlist` and `/recommendations`; `/fresh`
+fills its own section whenever it arrives. These are deliberate limits, not claims that
 every image is ready immediately when the page opens.

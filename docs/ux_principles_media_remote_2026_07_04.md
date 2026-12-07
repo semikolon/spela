@@ -279,9 +279,9 @@ Everything above is researched and cited. This section is different in kind: it 
 because there is nowhere better, and it is fenced off so a reader never mistakes a taste
 call for a sourced principle.
 
-### 8.1 Hover gleam — the effect follows the CONTROL'S OWN SHAPE (2026-08-28)
+### 8.1 Hover gleam — the effect follows the CONTROL'S OWN SHAPE
 
-The hover treatment (a 120° white sweep settling into a faint inset glow, ported from
+His ruling, 2026-08-28. The hover treatment (a 120° white sweep settling into a faint inset glow, ported from
 brf-auto's dashboard swoosh) exists in **two forms, and the form is chosen by what the
 control actually is**:
 
@@ -350,8 +350,9 @@ from which selector list is easier to append to.
 - Atticus Li, *Psychology of Loading States* — https://atticusli.com/blog/posts/psychology-loading-states-perceived-performance/
 - Vibe Coder, *Skeleton Screens & Loading Indicators Pattern Guide* — https://blog.vibecoder.me/skeleton-screens-loading-indicators-patterns
 
-### 8.2 Room above every section heading (2026-12-07)
+### 8.2 Room above every section heading
 
-Each section reads as its own block: `--section-gap` (2.2rem) above every section heading,
+His ask, 2026-12-07: *"increase the margin above each section on this page (and every page
+I guess)"*. Each section reads as its own block: `--section-gap` (2.2rem) above every section heading,
 on every page. The first section on Home stays at the top. A new section uses the existing
 heading classes (`.rlab` inside `.following`, or `.twhead`) and inherits it.

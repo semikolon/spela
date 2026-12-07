@@ -1742,7 +1742,7 @@ function loadToWatchMeta(item,isTV){
   if(toWatchMetaCache.size>=256) toWatchMetaCache.delete(toWatchMetaCache.keys().next().value);
   toWatchMetaCache.set(key,{at:Date.now(),promise}); pumpToWatchMeta(); return promise;
 }
-// "Fresh on Rotten Tomatoes" (GET /fresh): four cards in two rows. Films take the first
+// "New, 90%+ on Rotten Tomatoes" (GET /fresh): four cards in two rows. Films take the first
 // row and series the second, either kind filling in when the other runs short.
 function freshShown(items){
   const films=items.filter(x=>x.media_type!=="tv"), series=items.filter(x=>x.media_type==="tv");

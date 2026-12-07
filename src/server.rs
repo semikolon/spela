@@ -660,7 +660,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         });
     }
 
-    // Fresh on Rotten Tomatoes (see fresh.rs): gather the list again once the stored
+    // The new-releases list (see fresh.rs): gather it again once the stored
     // answer is a day old. Soon after the first start ever, when there is nothing to show.
     {
         let fresh_state = state.clone();
@@ -9178,7 +9178,7 @@ async fn ask_for_pick(
     Err(("api_error".into(), "The search ran too long.".into()))
 }
 
-// ---- Fresh on Rotten Tomatoes (the pure half is fresh.rs) ----
+// ---- The "New, 90%+ on Rotten Tomatoes" list (the pure half is fresh.rs) ----
 
 const FRESH_MAX_AGE_SECS: u64 = 20 * 3600;
 

@@ -1,11 +1,11 @@
-//! "Fresh on Rotten Tomatoes": new films and series that critics rate 90% or higher,
+//! The "New, 90%+ on Rotten Tomatoes" list on To Watch: new films and series that critics rate 90% or higher,
 //! gathered by code and sorted to the owner's taste (2026-12-07, "I'd just like to not
 //! have to surf around on RT for anything new and promising").
 //!
 //! The candidates are every recent title TMDB has votes for; their Rotten Tomatoes scores
 //! and review counts come from MDBList, which spela already asks per title. Rotten Tomatoes'
-//! own list pages are not read: their terms forbid it, and the site refused the server's
-//! requests with 403 the first evening this ran.
+//! own list pages are not read: their terms forbid it, and the site refuses the server's
+//! requests (403).
 //!
 //! This is the pure half: what to ask for, the filters, the taste question and the
 //! ordering. The requests and the endpoints live in `search.rs` and `server.rs`.

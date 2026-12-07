@@ -27,3 +27,13 @@ handoff overrides only near the end.
 
 ---
 
+## 2026-12-08: The new-releases list takes candidates from TMDB and scores from MDBList, never Rotten Tomatoes' own pages
+**Decision ID**: d_2026_12_08_b5490b07
+**Category**: architecture
+**Decision**: spela's To Watch list of new titles rated 90%+ on Rotten Tomatoes (src/fresh.rs) gets its candidates from TMDB /discover and the scores and review counts from MDBList's batch lookup. Rotten Tomatoes' pages are not read, and a refusal from the site is not worked round.
+**Rationale**: He asked for picks 'scraped (by code) from RT's list of new stuff that has 90% scores' so as 'to not have to surf around on RT for anything new and promising'. The first version read RT's browse pages; on the server the site answered 403, and RT's terms forbid automated collection, so getting past the refusal would have meant evading a block. TMDB plus MDBList are the APIs spela already uses, give review counts (a 100% from seven reviews is not listed), and lose only films whose home-release date neither service knows. He was told and approved the Snap key for the sorting the same night ('Yes put it there').
+**Context**: Session 2026-12-07/08 in spela; reasoning and measurement in docs/watch_tracker_roadmap.md (To-Watch presentation, the New 90%+ section).
+**Status**: Implemented
+
+---
+

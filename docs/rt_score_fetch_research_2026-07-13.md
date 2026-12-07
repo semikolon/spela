@@ -1,9 +1,11 @@
-# Rotten Tomatoes data fetch — robustness research (2026-07-13)
+# Rotten Tomatoes data fetch — robustness research
+
+Researched 2026-07-13.
 
 Research question: the MOST ROBUST way, as of 2026, to programmatically obtain **Rotten Tomatoes data** (critic Tomatometer %, audience/Popcornmeter %, critics-consensus prose, a reliable RT deep link) for **movies AND TV series**, for a self-hosted, cacheable, low-maintenance personal media app (spela). All facts below verified against 2026 primary/authoritative sources (URLs inline). Training data on RT's partner API + page structure is stale — this doc supersedes it.
 
-**Tried 2026-12-07:** reading RT's browse pages for a list of new highly rated titles. The
-site answered the server with 403. The list (`src/fresh.rs`) uses TMDB for candidates and
+**RT's browse pages refuse the server** (403), so the list of new highly rated titles does
+not read them. The list (`src/fresh.rs`) uses TMDB for candidates and
 MDBList's batch lookup for the scores, in line with the recommendation below.
 
 ---
@@ -136,7 +138,9 @@ If for some reason you must construct the link yourself:
 
 ---
 
-## Sources (all accessed 2026-07-13)
+## Sources
+
+All accessed 2026-07-13.
 - MDBList API docs + rate limits: https://docs.mdblist.com/docs/api , https://docs.mdblist.com/
 - MDBList native API + response shape (CLI): https://github.com/luckylittle/mdblist-cli , https://pkg.go.dev/github.com/luckylittle/mdblist-cli , https://mdblist.docs.apiary.io/
 - MDBList RT coverage for TV (Jellyfin plugin): https://github.com/Druidblack/Jellyfin.Plugin.MDBList_Ratings , https://github.com/Druidblack/jellyfin_ratings
