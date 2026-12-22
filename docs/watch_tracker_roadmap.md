@@ -337,6 +337,16 @@ Recommendation requests enter the queue before the lower shelves. Row backdrops 
 Rewatch retains viewport-based enrichment; do not generalize eager unbounded
 loading to the whole app. This prefetch downloads metadata/artwork only, never media.
 
+### Great oldies
+
+A `movies` entry in `watchlist.json` with `"oldie": true` is shown on its own shelf above
+the other sections, not in the Movies list: a card with its `why` line (tone and premise,
+spoiler-free) and a ✓ seen button (2026-12-22). Older films are curated this way by editing
+the data alone. Give each entry `title`, `year`, `imdb_id` and `why`, so lookups find the
+film and not a remake. The shelf is closed until opened (the browser remembers it), and its
+cards are built on first opening, so a closed shelf costs no lookups. Seen entries drop out
+through the watched ledger like the rest of the list.
+
 ### New, 90%+ on Rotten Tomatoes
 
 The section above Recommended is a list the server builds by itself (`src/fresh.rs`), not

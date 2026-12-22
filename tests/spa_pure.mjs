@@ -40,7 +40,7 @@ function extract(name) {
   throw new Error(`unbalanced braces extracting ${name}()`);
 }
 
-const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp"];
+const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "splitOldies"];
 const bodies = NAMES.map(extract).join("\n");
 const api = new Function(`${bodies}\nreturn {${NAMES.join(",")}};`)();
 
@@ -50,6 +50,17 @@ const eq = (got, want, what) => {
   if (!ok) failed++;
   console.log(`  ${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : ` — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
 };
+
+// --- splitOldies: films flagged `oldie` get their own To Watch shelf --------------
+{
+  const got = api.splitOldies([
+    { title: "Old", oldie: true }, { title: "New" },
+    { title: "Old but seen", oldie: true, watched: true }, { title: "New but seen", watched: true },
+  ]);
+  eq(got.oldies.map((x) => x.title), ["Old"], "unseen flagged films go to the oldies shelf");
+  eq(got.rest.map((x) => x.title), ["New"], "other unseen films stay in the Movies list");
+  eq(api.splitOldies(undefined), { oldies: [], rest: [] }, "a missing list is two empty ones");
+}
 
 // --- searchQueryFor: the fix for the Furious poster mismatch ---------------------
 // A row that taps through to search already knows the year. Without it the shared scorer
