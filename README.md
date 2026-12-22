@@ -239,6 +239,10 @@ spela server
 
 Then open `http://<host>:7890/remote`.
 
+spela has no login. It answers only the home network and VPNs (loopback, private and
+Tailscale address ranges) and returns 403 to everyone else. A reverse proxy in front of
+it must set `X-Forwarded-For`, because that is how the client behind the proxy is judged.
+
 ## Usage
 
 ```bash

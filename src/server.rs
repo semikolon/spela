@@ -248,32 +248,86 @@ pub(crate) fn client_is_off_lan(addr: std::net::IpAddr) -> bool {
     }
 }
 
-/// The client address to judge, given the socket peer and any `X-Forwarded-For`.
+/// Addresses on the home network or a VPN: loopback, the private IPv4 and IPv6
+/// ranges, link-local, and the 100.64/10 range that Tailscale uses.
+fn is_home_address(addr: std::net::IpAddr) -> bool {
+    match addr.to_canonical() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let head = v6.segments()[0];
+            v6.is_loopback() || head & 0xfe00 == 0xfc00 || head & 0xffc0 == 0xfe80
+        }
+    }
+}
+
+/// Who a request came from, given the socket peer and the last `X-Forwarded-For`
+/// header line. `None` when that cannot be known.
 ///
-/// The web remote is reached through kamal-proxy at `spela.home`, so the socket
-/// peer is the PROXY and the real client only appears in the header. The header is
-/// trusted ONLY when the direct peer is itself local — loopback or the LAN gateway
-/// — because anything else could set it freely, and this decides how much bandwidth
-/// to spend rather than anything security-bearing.
+/// Behind a reverse proxy the socket peer is the PROXY and the client is only in
+/// the header. Only the LAST value counts, the one the nearest proxy appended:
+/// everything before it is whatever the caller typed. A header from a peer outside
+/// the home network is ignored.
+///
+/// A proxy in a container that cannot see where a connection came from (Docker's
+/// userland proxy: IPv6, or a request from the host itself) names its own
+/// network's gateway, so that answer means "unknown".
+pub(crate) fn client_address(
+    peer: std::net::IpAddr,
+    forwarded_for: Option<&str>,
+) -> Option<std::net::IpAddr> {
+    let peer = peer.to_canonical();
+    let Some(header) = forwarded_for else {
+        return Some(peer);
+    };
+    if !is_home_address(peer) {
+        return Some(peer);
+    }
+    let client = header
+        .rsplit(',')
+        .next()?
+        .trim()
+        .parse::<std::net::IpAddr>()
+        .ok()?
+        .to_canonical();
+    if let (std::net::IpAddr::V4(p), std::net::IpAddr::V4(c)) = (peer, client) {
+        let (p, c) = (p.octets(), c.octets());
+        if p[0] == 172 && (16..32).contains(&p[1]) && c[..2] == p[..2] && c[3] == 1 {
+            return None;
+        }
+    }
+    Some(client)
+}
+
+/// spela has no login: it answers the home network and the VPN, and nobody else.
+fn is_home_request(peer: std::net::IpAddr, forwarded_for: Option<&str>) -> bool {
+    is_home_address(peer) && client_address(peer, forwarded_for).is_some_and(is_home_address)
+}
+
+/// The last `X-Forwarded-For` header line; empty when it is not readable text.
+fn last_forwarded_for(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .map(|v| v.to_str().unwrap_or(""))
+}
+
+/// The client address to judge for how much bandwidth to spend.
 pub(crate) fn effective_client_ip(
     peer: std::net::IpAddr,
     forwarded_for: Option<&str>,
 ) -> std::net::IpAddr {
-    let peer_is_local = match peer {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback() || (o[0] == 192 && o[1] == 168)
-        }
-        std::net::IpAddr::V6(v6) => v6.is_loopback(),
-    };
-    if !peer_is_local {
+    // A VPN peer is itself the remote client, so it cannot claim to be on the LAN.
+    if client_is_off_lan(peer) {
         return peer;
     }
-    forwarded_for
-        .and_then(|h| h.split(',').next())
-        .map(str::trim)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(peer)
+    client_address(peer, forwarded_for).unwrap_or(peer)
 }
 
 /// Probed quality for an explicitly known path — the torrent's own file, which the
@@ -961,6 +1015,9 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
             require_host_header,
         ))
         .layer(cors)
+        // Added last, so it runs first: nothing from outside the home network or
+        // the VPN reaches any route (see `require_home_client`).
+        .layer(axum::middleware::from_fn(require_home_client))
         .with_state(state.clone());
 
     // Aug 4 2026 (Tier B graceful-restart): if a recent Chromecast stream was
@@ -983,7 +1040,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
     // which silently breaks every cast (Wilderpeople movie-night incident).
     //
     // Apr 30, 2026 (H4): `into_make_service_with_connect_info` is required
-    // so the `require_loopback_source` middleware can extract
+    // so `require_home_client` and `require_loopback_source` can extract
     // `ConnectInfo<SocketAddr>` and check the source IP. axum's default
     // `Router::into_make_service` doesn't expose ConnectInfo; without this
     // swap the middleware would 500 on every request to /torrent/*.
@@ -1211,6 +1268,29 @@ async fn require_loopback_source(
         tracing::warn!("/torrent/* rejected from non-loopback source: {}", addr);
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+/// The outermost check on every route. spela has no login, and a reverse proxy
+/// that also serves public sites forwards anyone who sends the right Host name,
+/// so the Host allowlist below does not keep the internet out. This does.
+async fn require_home_client(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Result<axum::response::Response, (StatusCode, &'static str)> {
+    let forwarded = last_forwarded_for(req.headers());
+    if !is_home_request(peer.ip(), forwarded) {
+        tracing::warn!(
+            "Refused a request from outside the home network: peer {}, client {:?}",
+            peer.ip(),
+            client_address(peer.ip(), forwarded)
+        );
+        return Err((
+            StatusCode::FORBIDDEN,
+            "spela answers the home network and VPN only\n",
+        ));
+    }
+    Ok(next.run(req).await)
 }
 
 /// Host-header allowlist middleware. Rejects requests whose Host header
@@ -2130,7 +2210,7 @@ async fn handle_search(
     // can tell us, and for the imprecision that is deliberately accepted.
     let off_lan = client_is_off_lan(effective_client_ip(
         peer.ip(),
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+        last_forwarded_for(&headers),
     ));
     let q = match params.q {
         Some(q) if !q.is_empty() => q,
@@ -18567,9 +18647,19 @@ mod client_location_tests {
             ip("10.0.0.3")
         );
         assert_eq!(
-            effective_client_ip(ip("192.168.1.10"), Some("10.0.0.3, 172.16.0.1")),
-            ip("10.0.0.3"),
-            "the first entry is the originating client"
+            effective_client_ip(ip("192.168.1.10"), Some("10.0.0.3, 192.168.1.60")),
+            ip("192.168.1.60"),
+            "the last entry is the one the proxy saw; earlier ones are the caller's own words"
+        );
+    }
+
+    /// A proxy in a container is neither loopback nor the LAN. Until this case was
+    /// covered, the off-LAN default never applied through it.
+    #[test]
+    fn a_vpn_client_is_seen_through_a_containerised_proxy() {
+        assert_eq!(
+            effective_client_ip(ip("172.18.0.5"), Some("10.0.0.3")),
+            ip("10.0.0.3")
         );
     }
 
@@ -18594,6 +18684,90 @@ mod client_location_tests {
             effective_client_ip(ip("127.0.0.1"), Some("")),
             ip("127.0.0.1")
         );
+    }
+}
+
+#[cfg(test)]
+mod home_only_tests {
+    use super::{is_home_request, require_home_client};
+    use std::net::{IpAddr, SocketAddr};
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn the_home_network_and_the_vpn_get_in() {
+        for (peer, header) in [
+            ("127.0.0.1", None),
+            ("::1", None),
+            ("192.168.1.20", None),
+            ("::ffff:192.168.1.20", None),
+            ("10.0.0.3", None),
+            ("100.101.102.103", None),
+            ("fd00::5", None),
+            ("fe80::1", None),
+            // A proxy's own health check carries no header.
+            ("172.18.0.5", None),
+            ("172.18.0.5", Some("192.168.1.20")),
+            ("172.18.0.5", Some("10.0.0.3")),
+            ("172.18.0.5", Some("172.18.0.2")),
+        ] {
+            assert!(is_home_request(ip(peer), header), "{peer} {header:?}");
+        }
+    }
+
+    #[test]
+    fn the_internet_does_not() {
+        for (peer, header) in [
+            ("203.0.113.7", None),
+            ("2001:db8::1", None),
+            ("::ffff:203.0.113.7", None),
+            // A caller can type anything into the header.
+            ("203.0.113.7", Some("192.168.1.20")),
+            ("172.18.0.5", Some("203.0.113.7")),
+            // Typed first, seen last.
+            ("172.18.0.5", Some("192.168.1.20, 203.0.113.7")),
+            ("172.18.0.5", Some("2001:db8::1")),
+            // The proxy could not see who it was.
+            ("172.18.0.5", Some("172.18.0.1")),
+            ("172.18.0.5", Some("")),
+            ("172.18.0.5", Some("unknown")),
+        ] {
+            assert!(!is_home_request(ip(peer), header), "{peer} {header:?}");
+        }
+    }
+
+    /// The same rule through a real socket, where the peer comes from the
+    /// connection and two header lines can arrive.
+    #[tokio::test]
+    async fn the_gate_reads_the_socket_and_the_last_header_line() {
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(require_home_client));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let status = |lines: &'static [&'static str]| {
+            let mut request = client.get(&url);
+            for line in lines {
+                request = request.header("x-forwarded-for", *line);
+            }
+            async move { request.send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(status(&[]).await, 200);
+        assert_eq!(status(&["192.168.1.20"]).await, 200);
+        assert_eq!(status(&["203.0.113.7"]).await, 403);
+        assert_eq!(status(&["192.168.1.20", "203.0.113.7"]).await, 403);
+        assert_eq!(status(&["203.0.113.7", "192.168.1.20"]).await, 200);
     }
 }
 
