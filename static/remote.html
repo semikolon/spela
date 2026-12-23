@@ -430,6 +430,8 @@
   .srcbtn.primary{background:var(--accent2);border-color:var(--accent2);color:#fff}
 
   /* ---- target sheet ---- */
+  /* TV mode: what the remote is on must be readable from the sofa. */
+  .tv :focus{outline:4px solid #fff!important;outline-offset:2px}
   .scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:50;display:none}
   .scrim.on{display:block}
   .sheet{position:fixed;left:0;right:0;bottom:0;z-index:51;background:var(--bg2);
@@ -1055,6 +1057,89 @@ button:disabled{opacity:.45;cursor:default}
   <div id="tgtList"><div class="state">Loading targets…</div></div>
 </div>
 
+<script>
+/* ---------- TV mode: the arrow keys, OK and Back of a TV remote ----------
+   On when the page runs on a TV (Samsung, LG) or is opened with ?tv=1
+   (remembered on that device; ?tv=0 turns it off). Phones and computers are
+   untouched. */
+/* Which box the arrow leads to: the nearest one that way, a sideways step
+   counting double, so Down stays in its column. -1 when nothing lies that way. */
+function tvNext(from, boxes, dir){
+  const mid=b=>({x:b.left+b.width/2, y:b.top+b.height/2});
+  const a=mid(from), across=dir==="left"||dir==="right", sign=(dir==="left"||dir==="up")?-1:1;
+  let best=-1, score=Infinity;
+  boxes.forEach((box,i)=>{
+    const b=mid(box);
+    const ahead=((across?b.x-a.x:b.y-a.y))*sign;
+    if(ahead<=1) return;
+    const lo=across?"top":"left", hi=across?"bottom":"right";
+    const gap=Math.max(0, box[lo]-from[hi], from[lo]-box[hi]);
+    const s=ahead+2*gap+0.1*Math.abs(box[lo]-from[lo]);
+    if(s<score){ score=s; best=i; }
+  });
+  return best;
+}
+(function tvMode(){
+  const asked=new URLSearchParams(location.search).get("tv");
+  if(asked!==null) localStorage.setItem("spela.tv", asked==="0"?"0":"1");
+  const tv=/Tizen|Web0S|SMART-TV/i.test(navigator.userAgent);
+  if(localStorage.getItem("spela.tv")==="0") return;
+  if(!tv && localStorage.getItem("spela.tv")!=="1") return;
+  document.documentElement.classList.add("tv");
+
+  const listens=new WeakSet();
+  const add=HTMLElement.prototype.addEventListener;
+  HTMLElement.prototype.addEventListener=function(type,fn,opt){
+    if(type==="click") listens.add(this);
+    return add.call(this,type,fn,opt);
+  };
+  const native="button,a[href],input,select,textarea,summary";
+  const clickable=e=>e.matches(native+",[tabindex]")||!!e.onclick||listens.has(e);
+  const shown=e=>{
+    if(e.disabled || e.id==="scrim" || e===document.body) return false;
+    const r=e.getBoundingClientRect();
+    if(r.width<2||r.height<2) return false;
+    if(r.right<=0||r.left>=innerWidth) { if(!e.closest("[class*=row],[class*=shelf]")) return false; }
+    const s=getComputedStyle(e);
+    return s.visibility!=="hidden" && s.pointerEvents!=="none" && !(e.checkVisibility && !e.checkVisibility({checkOpacity:true}));
+  };
+  const scope=()=>document.querySelector("#sheet.on")||document.body;
+  const targets=()=>[...scope().querySelectorAll("*")].filter(e=>clickable(e)&&shown(e));
+  const focus=e=>{
+    if(!e) return;
+    if(!e.matches(native+",[tabindex]")) e.tabIndex=-1;
+    e.focus({preventScroll:true});
+    const fixed=e.closest("#nowbar,#audiobar,#sheet,#warmpanel,header,nav");
+    if(!fixed) e.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"});
+  };
+  const back=()=>{
+    const scrim=document.querySelector("#scrim.on");
+    if(scrim) scrim.click();
+    else if(location.hash && location.hash!=="#/" && location.hash!=="#/home") history.back();
+    else if(window.tizen) window.tizen.application.getCurrentApplication().exit();
+    else if(window.parent!==window) window.parent.postMessage("spela-exit","*");
+  };
+  document.addEventListener("keydown",ev=>{
+    if(ev.defaultPrevented) return;
+    const at=document.activeElement, typing=at&&at.matches("input:not([type=range]),textarea");
+    const dir={ArrowLeft:"left",ArrowRight:"right",ArrowUp:"up",ArrowDown:"down"}[ev.key];
+    if(dir){
+      if(typing && (dir==="left"||dir==="right")) return;
+      ev.preventDefault();
+      const all=targets(), here=at&&at!==document.body&&scope().contains(at)?at:null;
+      if(!here){ focus(all.find(e=>e.getBoundingClientRect().top>=0)||all[0]); return; }
+      const rest=all.filter(e=>e!==here && !e.contains(here));
+      const i=tvNext(here.getBoundingClientRect(), rest.map(e=>e.getBoundingClientRect()), dir);
+      if(i>=0) focus(rest[i]);
+      else if(dir==="up"||dir==="down") scrollBy({top:(dir==="up"?-1:1)*innerHeight/2,behavior:"smooth"});
+    } else if(ev.key==="Enter"){
+      if(at && at!==document.body && !at.matches(native)){ ev.preventDefault(); at.click(); }
+    } else if(ev.key==="Escape"||ev.key==="GoBack"||ev.keyCode===10009||ev.keyCode===461||(ev.key==="Backspace"&&!typing)){
+      ev.preventDefault(); back();
+    }
+  });
+})();
+</script>
 <script type="module">
 "use strict";
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1074,6 +1159,9 @@ const TKEY="spela_target", MKEY="spela_mode", PKEY="spela_pref";
 function defaultTarget(){
   const handheld = window.matchMedia
     && window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  // The vlc:// link and its bridge exist on Macs only; a TV or a Windows
+  // computer plays in the page itself.
+  if(/Windows|Tizen|Web0S/.test(navigator.userAgent)) return {kind:"phone",name:"This device"};
   return handheld ? null : {kind:"vlc",name:"VLC"};
 }
 function initialTarget(saved){

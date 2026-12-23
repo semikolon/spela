@@ -40,7 +40,7 @@ function extract(name) {
   throw new Error(`unbalanced braces extracting ${name}()`);
 }
 
-const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "shelfName", "splitShelves"];
+const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "shelfName", "splitShelves", "tvNext"];
 const bodies = NAMES.map(extract).join("\n");
 const api = new Function(`${bodies}\nreturn {${NAMES.join(",")}};`)();
 
@@ -61,6 +61,18 @@ const eq = (got, want, what) => {
   eq(got.shelves.get("Nordic crime and noir")[0].media_type, "tv", "a shelved series stays a series");
   eq([got.rest.movies.map(x => x.title), got.rest.series.map(x => x.title)], [["Arrival"], ["Legion"]], "the rest keeps its list");
   eq(api.splitShelves(undefined, undefined).shelves.size, 0, "missing lists give no shelves");
+}
+
+// --- tvNext: where a TV remote's arrow leads ---------------------------------------
+{
+  const box=(left,top,width=100,height=100)=>({left,top,width,height,right:left+width,bottom:top+height});
+  const from=box(0,0), right=box(120,0), below=box(0,120), farRight=box(400,0), diagonal=box(120,120);
+  const all=[right,below,farRight,diagonal];
+  eq(api.tvNext(from,all,"right"), 0, "right goes to the nearest in the same row");
+  eq(api.tvNext(from,all,"down"), 1, "down stays in the column");
+  eq(api.tvNext(from,all,"left"), -1, "nothing lies to the left");
+  eq(api.tvNext(box(400,200),[box(0,0),box(380,0)],"up"), 1, "up picks the box above, not the far corner");
+  eq(api.tvNext(box(0,0,976,40),[box(10,60,300,70),box(312,60,40,70)],"down"), 0, "down from a wide heading lands on the card, not the tick beside it");
 }
 
 // --- searchQueryFor: the fix for the Furious poster mismatch ---------------------
