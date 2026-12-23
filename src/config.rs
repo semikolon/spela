@@ -609,7 +609,7 @@ tmdb_api_key = "abc"
         // back to server="localhost:7890". The CLI and the Linux server must read the
         // same file regardless of which OS spela is running on.
         let path = Config::config_path();
-        let s = path.to_string_lossy();
+        let s = path.to_string_lossy().replace('\\', "/");
         assert!(s.ends_with("/.config/spela/config.toml"), "got {s}");
         assert!(
             !s.contains("Library/Application Support"),

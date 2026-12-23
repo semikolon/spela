@@ -8287,8 +8287,7 @@ async fn handle_watched(State(state): State<SharedState>) -> Json<Value> {
     // once its type is known forever, and the Rewatch view can split Films from Series
     // on first paint instead of shuffling rows between sections as they scroll into
     // view. Entries not yet cached simply carry no type and resolve lazily client-side.
-    let meta: serde_json::Map<String, Value> = dirs::home_dir()
-        .map(|h| h.join(".config/spela/watchlist_meta.json"))
+    let meta: serde_json::Map<String, Value> = Some(user_file("watchlist_meta.json"))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -8381,7 +8380,7 @@ async fn handle_poster(
     } else {
         "image/jpeg"
     };
-    let Some(dir) = dirs::home_dir().map(|h| h.join(".config/spela/poster_cache")) else {
+    let Some(dir) = Some(user_file("poster_cache")) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let cached = dir.join(format!("{}_{}", size, file));
@@ -8717,7 +8716,7 @@ fn process_chromecast_observations(state: &SharedState, obs: Vec<crate::cast::Ob
 /// import; curated by the Claude/CC harness). Personal data lives outside the
 /// public repo. Returns an empty list if the file is absent.
 async fn handle_watchlist(State(state): State<SharedState>) -> Json<Value> {
-    let path = dirs::home_dir().map(|h| h.join(".config/spela/watchlist.json"));
+    let path = Some(user_file("watchlist.json"));
     let mut root = path
         .and_then(|p| std::fs::read_to_string(&p).ok())
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -8792,7 +8791,7 @@ fn title_meta_cache_key(
 }
 
 fn title_meta_cache_path() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config/spela/watchlist_meta.json"))
+    Some(user_file("watchlist_meta.json"))
 }
 
 fn load_title_meta_cache() -> serde_json::Map<String, Value> {
@@ -8947,8 +8946,7 @@ fn title_meta_needs_refresh(
 /// with everything else on the key).
 async fn refresh_title_meta_cache(state: &SharedState) {
     let mut wanted: Vec<(Value, &'static str)> = Vec::new();
-    if let Some(root) = dirs::home_dir()
-        .map(|h| h.join(".config/spela/watchlist.json"))
+    if let Some(root) = Some(user_file("watchlist.json"))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
     {
@@ -9043,7 +9041,7 @@ async fn handle_title_meta(
         imdb_id.as_deref(),
         year,
     );
-    let path = dirs::home_dir().map(|h| h.join(".config/spela/watchlist_meta.json"));
+    let path = Some(user_file("watchlist_meta.json"));
     let mut cache: serde_json::Map<String, Value> = path
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -9159,7 +9157,7 @@ async fn handle_show_notes_set(Json(body): Json<Value>) -> Json<Value> {
 
 /// Where the titles already offered as a pick are kept, so no pick repeats.
 fn picks_offered_path() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config/spela/picks_offered.json"))
+    Some(user_file("picks_offered.json"))
 }
 
 fn load_picks_offered() -> Vec<Value> {
@@ -9533,8 +9531,7 @@ async fn handle_pick_next(State(state): State<SharedState>) -> Json<Value> {
             "spela has no Anthropic key yet (SPELA_ANTHROPIC_API_KEY on Darwin).",
         );
     };
-    let Some(profile_full) = dirs::home_dir()
-        .map(|h| h.join(".config/spela/taste_profile.md"))
+    let Some(profile_full) = Some(user_file("taste_profile.md"))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .filter(|s| !s.trim().is_empty())
     else {
@@ -9572,8 +9569,7 @@ async fn handle_pick_next(State(state): State<SharedState>) -> Json<Value> {
         seen_names.push(name);
     }
     let mut exclude: Vec<String> = seen_names.clone();
-    if let Some(root) = dirs::home_dir()
-        .map(|h| h.join(".config/spela/watchlist.json"))
+    if let Some(root) = Some(user_file("watchlist.json"))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
     {
@@ -9685,7 +9681,7 @@ async fn handle_watchlist_add(Json(body): Json<Value>) -> Json<Value> {
         return Json(json!({"ok": false, "error": "missing title"}));
     }
     let is_series = body.get("type").and_then(|v| v.as_str()) == Some("series");
-    let Some(path) = dirs::home_dir().map(|h| h.join(".config/spela/watchlist.json")) else {
+    let Some(path) = Some(user_file("watchlist.json")) else {
         return Json(json!({"ok": false, "error": "no home dir"}));
     };
     let mut root: Value = std::fs::read_to_string(&path)
@@ -14574,9 +14570,7 @@ mod tests {
         std::fs::write(&wanted, [1u8; 4096]).unwrap();
         std::fs::write(season.join("Example.Show.S02E05.1080p.mkv"), [2u8; 4096]).unwrap();
         let partial = season.join("Example.Show.S02E07.1080p.mkv");
-        std::fs::File::create(&partial)
-            .unwrap()
-            .set_len(200 * 1024 * 1024)
+        crate::platform::sparse_len(&std::fs::File::create(&partial).unwrap(), 200 * 1024 * 1024)
             .unwrap();
         let empty = HashSet::new();
         assert_eq!(
@@ -15610,7 +15604,7 @@ mod tests {
     fn make_sparse_mkv(parent: &std::path::Path, name: &str) -> std::path::PathBuf {
         let p = parent.join(name);
         let f = std::fs::File::create(&p).unwrap();
-        f.set_len(200 * 1024 * 1024).unwrap();
+        crate::platform::sparse_len(&f, 200 * 1024 * 1024).unwrap();
         drop(f);
         p
     }
@@ -16331,7 +16325,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sparse = dir.path().join("sparse.mkv");
         let f = std::fs::File::create(&sparse).unwrap();
-        f.set_len(200 * 1024 * 1024).unwrap(); // 200 MB logical, 0 physical
+        crate::platform::sparse_len(&f, 200 * 1024 * 1024).unwrap(); // 200 MB logical, 0 physical
         drop(f);
         assert!(!top_level_file_is_healthy(&sparse, 0));
     }
@@ -16368,7 +16362,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sparse = dir.path().join("partial.mkv");
         let fh = std::fs::File::create(&sparse).unwrap();
-        fh.set_len(300 * 1024 * 1024).unwrap(); // 300 MB logical, ~0 physical
+        crate::platform::sparse_len(&fh, 300 * 1024 * 1024).unwrap(); // 300 MB logical, ~0 physical
         drop(fh);
         assert!(!top_level_file_is_healthy(&sparse, 110 * 1024 * 1024));
     }
@@ -16402,7 +16396,7 @@ mod tests {
             .join("Terminator 3 Rise of the Machines 2003.mkv");
         let mut fh = std::fs::File::create(&partial).unwrap();
         fh.write_all(&vec![1u8; 284 * 10 * 1024]).unwrap();
-        fh.set_len(2189 * 10 * 1024).unwrap();
+        crate::platform::sparse_len(&fh, 2189 * 10 * 1024).unwrap();
         fh.sync_all().unwrap();
         drop(fh);
 
@@ -16516,7 +16510,7 @@ mod tests {
             .join("Pantheon.S01E01.1080p.WEB.h264-glhf[eztv.re].mkv");
         let mut fh = std::fs::File::create(&f).unwrap();
         fh.write_all(&vec![1u8; 32 * 1024 * 1024]).unwrap();
-        fh.set_len(100 * 1024 * 1024).unwrap();
+        crate::platform::sparse_len(&fh, 100 * 1024 * 1024).unwrap();
         fh.sync_all().unwrap();
         drop(fh);
         let fname = f.file_name().unwrap().to_string_lossy().to_string();
@@ -18082,7 +18076,7 @@ mod vlc_readiness_completeness_tests {
         // Only 1 MiB is written; extending creates a missing tail smaller than 5%.
         std::fs::write(&path, vec![7u8; 1024 * 1024]).unwrap();
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_len(1024 * 1024 + 32 * 1024).unwrap();
+        crate::platform::sparse_len(&file, 1024 * 1024 + 32 * 1024).unwrap();
         file.sync_all().unwrap();
         let meta = file.metadata().unwrap();
         assert!(
@@ -18107,7 +18101,7 @@ mod vlc_readiness_completeness_tests {
         let path = dir.join("partial.mkv");
         let f = File::create(&path).unwrap();
         // Logical 500MB, zero blocks written — what a just-started torrent looks like.
-        f.set_len(500 * 1024 * 1024).unwrap();
+        crate::platform::sparse_len(&f, 500 * 1024 * 1024).unwrap();
         drop(f);
         assert!(
             !is_physically_full(&path, 0),

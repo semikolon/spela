@@ -231,6 +231,36 @@ fn path_pattern(path: &str) -> String {
     out
 }
 
+/// A file of `len` bytes holding nothing, as the torrent library creates one.
+/// Unix leaves the gap by itself; NTFS only for a file marked sparse first.
+#[cfg(test)]
+pub fn sparse_len(f: &std::fs::File, len: u64) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        let mut returned = 0u32;
+        // SAFETY: an open handle, no buffers, synchronous.
+        let ok = unsafe {
+            DeviceIoControl(
+                f.as_raw_handle() as _,
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    f.set_len(len)
+}
+
 #[cfg(test)]
 mod download_file_tests {
     /// A torrent's file is created at full length before anything has arrived.

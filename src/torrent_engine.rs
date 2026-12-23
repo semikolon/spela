@@ -1128,7 +1128,7 @@ mod settle_tests {
 
         let placeholder = dir.join("placeholder.mkv");
         let f = std::fs::File::create(&placeholder).unwrap();
-        f.set_len(3_373_117_433).unwrap(); // the real Vyndros episode size
+        crate::platform::sparse_len(&f, 3_373_117_433).unwrap(); // the real Vyndros episode size
         drop(f);
         assert_eq!(
             std::fs::metadata(&placeholder).unwrap().len(),

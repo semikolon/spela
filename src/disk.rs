@@ -502,6 +502,7 @@ mod tests {
         // at least as big as the logical content.
         let size = dir_size(&dir).unwrap();
         assert!(size >= 11, "dir_size should be >= logical sum (got {size})");
+        #[cfg(unix)]
         assert_eq!(
             size % 512,
             0,
@@ -519,6 +520,7 @@ mod tests {
         fs::write(sub.join("child.txt"), "defgh").unwrap();
         let size = dir_size(&dir).unwrap();
         assert!(size >= 8, "dir_size should be >= logical sum (got {size})");
+        #[cfg(unix)]
         assert_eq!(
             size % 512,
             0,
@@ -544,7 +546,7 @@ mod tests {
             .open(&sparse)
             .unwrap();
         // 100 MB logical, zero actual bytes written.
-        f.set_len(100 * 1024 * 1024).unwrap();
+        crate::platform::sparse_len(&f, 100 * 1024 * 1024).unwrap();
         drop(f);
 
         // Sanity: the OS reports the logical length as 100 MB.
@@ -952,7 +954,7 @@ mod runway_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("partial.bin");
         let f = std::fs::File::create(&p).unwrap();
-        f.set_len(8 * 1024 * 1024).unwrap(); // 8MB logical, nothing written
+        crate::platform::sparse_len(&f, 8 * 1024 * 1024).unwrap(); // 8MB logical, nothing written
         drop(f);
         // Write only the first megabyte, leaving a hole behind it.
         let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
