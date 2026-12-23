@@ -2210,10 +2210,7 @@ async fn handle_search(
     // Where is this client, and might it be paying by the megabyte? See
     // `client_is_off_lan` for why the source address beats anything the browser
     // can tell us, and for the imprecision that is deliberately accepted.
-    let off_lan = client_is_off_lan(effective_client_ip(
-        peer.ip(),
-        last_forwarded_for(&headers),
-    ));
+    let off_lan = client_is_off_lan(effective_client_ip(peer.ip(), last_forwarded_for(&headers)));
     let q = match params.q {
         Some(q) if !q.is_empty() => q,
         _ => return Json(json!({"error": "Missing q parameter"})),

@@ -797,6 +797,17 @@ pub fn find_intro() -> Option<PathBuf> {
     }
 }
 
+/// A file path as ffmpeg's filter arguments want it: `:` separates options and
+/// `\` escapes, so a Windows path goes in with forward slashes.
+fn ffmpeg_filter_path(path: &str, windows: bool) -> String {
+    let path = if windows {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    path.replace(':', "\\:")
+}
+
 /// Build the no-intro HLS video filter for NVENC re-encode paths.
 ///
 /// May 12, 2026: normalize ALL HLS NVENC output to 30 fps so the
@@ -812,7 +823,7 @@ pub fn find_intro() -> Option<PathBuf> {
 fn build_hls_nvenc_video_filter(subtitle_path: Option<&Path>) -> String {
     match subtitle_path {
         Some(path) => {
-            let srt_str = path.to_string_lossy().to_string().replace(':', "\\:");
+            let srt_str = ffmpeg_filter_path(&path.to_string_lossy(), cfg!(windows));
             format!("subtitles='{}',fps=30,format=yuv420p", srt_str)
         }
         None => "fps=30,format=yuv420p".to_string(),
@@ -926,11 +937,8 @@ pub async fn transcode(
 
         // Main stream: scale + optional subtitles
         if has_subs {
-            let srt_str = subtitle_path
-                .unwrap()
-                .to_string_lossy()
-                .to_string()
-                .replace(':', "\\:");
+            let srt_str =
+                ffmpeg_filter_path(&subtitle_path.unwrap().to_string_lossy(), cfg!(windows));
             filter.push_str(&format!(
                 "[{}:v]subtitles='{}',scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v1]; ",
                 main_idx, srt_str
@@ -996,11 +1004,8 @@ pub async fn transcode(
         ]);
 
         if has_subs {
-            let srt_str = subtitle_path
-                .unwrap()
-                .to_string_lossy()
-                .to_string()
-                .replace(':', "\\:");
+            let srt_str =
+                ffmpeg_filter_path(&subtitle_path.unwrap().to_string_lossy(), cfg!(windows));
             args.extend([
                 // format=yuv420p forces 8-bit before NVENC — see comment above.
                 "-vf".into(),
@@ -1189,11 +1194,8 @@ pub async fn transcode_hls(
             filter.push_str("[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v0]; ");
             filter.push_str("[0:a:0]aresample=48000[a0]; ");
             if has_subs {
-                let srt_str = subtitle_path
-                    .unwrap()
-                    .to_string_lossy()
-                    .to_string()
-                    .replace(':', "\\:");
+                let srt_str =
+                    ffmpeg_filter_path(&subtitle_path.unwrap().to_string_lossy(), cfg!(windows));
                 filter.push_str(&format!(
                     "[{}:v]subtitles='{}',scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v1]; ",
                     main_idx, srt_str
@@ -1308,11 +1310,8 @@ pub async fn transcode_hls(
         filter.push_str("[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v0]; ");
         filter.push_str("[0:a:0]aresample=48000[a0]; ");
         if has_subs {
-            let srt_str = subtitle_path
-                .unwrap()
-                .to_string_lossy()
-                .to_string()
-                .replace(':', "\\:");
+            let srt_str =
+                ffmpeg_filter_path(&subtitle_path.unwrap().to_string_lossy(), cfg!(windows));
             filter.push_str(&format!(
                 "[{}:v]subtitles='{}',scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v1]; ",
                 main_idx, srt_str
@@ -1871,6 +1870,18 @@ mod tests {
         // In test env, ~/.config/spela/intro.mp4 likely doesn't exist
         // This just verifies the function doesn't panic
         let _ = find_intro();
+    }
+
+    #[test]
+    fn a_windows_subtitle_path_keeps_its_folders_in_a_filter() {
+        assert_eq!(
+            ffmpeg_filter_path(r"C:\Users\x\subs\tt1_eng.srt", true),
+            r"C\:/Users/x/subs/tt1_eng.srt"
+        );
+        assert_eq!(
+            ffmpeg_filter_path("/tmp/en:forced.srt", false),
+            r"/tmp/en\:forced.srt"
+        );
     }
 
     #[test]

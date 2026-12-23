@@ -32,7 +32,10 @@ pub fn allocated_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
 #[cfg(windows)]
 fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// Offset where the data starting at `from` ends (the next gap, or the end).
@@ -98,7 +101,13 @@ pub fn free_mb(path: &Path) -> Option<u64> {
         return None;
     }
     let text = std::str::from_utf8(&output.stdout).ok()?;
-    let available: u64 = text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
+    let available: u64 = text
+        .lines()
+        .nth(1)?
+        .split_whitespace()
+        .nth(3)?
+        .parse()
+        .ok()?;
     Some(available / 1024)
 }
 

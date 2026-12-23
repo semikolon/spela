@@ -15,7 +15,6 @@
 
 use std::collections::HashSet;
 
-
 // Match BOTH the legacy fragmented-MP4 path (transcoded_aac.mp4, retained
 // for the Custom Cast Receiver flow) AND the Apr 15, 2026 HLS path
 // (transcoded_hls/ directory containing playlist.m3u8 + segments). Either
@@ -105,8 +104,6 @@ fn kill_matching(pattern: &str, allowed_pids: &[u32]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn parse_pgrep_pids_ignores_non_pid_lines() {
         assert_eq!(
