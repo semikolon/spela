@@ -15,7 +15,6 @@
 
 use std::collections::HashSet;
 
-const SIGTERM: i32 = 15;
 
 // Match BOTH the legacy fragmented-MP4 path (transcoded_aac.mp4, retained
 // for the Custom Cast Receiver flow) AND the Apr 15, 2026 HLS path
@@ -32,14 +31,12 @@ const LEGACY_WEBTORRENT_PROCESS_PATTERN: &str = "WebTorrent|webtorrent";
 
 /// Kill a process by PID (SIGTERM).
 pub fn kill_pid(pid: u32) {
-    unsafe {
-        libc::kill(pid as i32, SIGTERM);
-    }
+    crate::platform::terminate(pid);
 }
 
 /// Check if a process is running (signal 0).
 pub unsafe fn kill_check(pid: u32) -> bool {
-    libc::kill(pid as i32, 0) == 0
+    crate::platform::is_alive(pid)
 }
 
 /// One-shot startup defense: kill any lingering Node webtorrent workers
@@ -85,13 +82,7 @@ pub fn kill_all_workers() -> (Vec<u32>, Vec<u32>) {
 }
 
 fn pids_matching(pattern: &str) -> Vec<u32> {
-    let output = std::process::Command::new("pgrep")
-        .args(["-f", pattern])
-        .output();
-    match output {
-        Ok(output) => parse_pgrep_pids(&String::from_utf8_lossy(&output.stdout)),
-        Err(_) => Vec::new(),
-    }
+    crate::platform::pids_matching(pattern)
 }
 
 fn kill_matching(pattern: &str, allowed_pids: &[u32]) -> Vec<u32> {
@@ -112,15 +103,6 @@ fn kill_matching(pattern: &str, allowed_pids: &[u32]) -> Vec<u32> {
     killed
 }
 
-fn parse_pgrep_pids(output: &str) -> Vec<u32> {
-    output
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter_map(|pid| pid.parse::<u32>().ok())
-        .filter(|pid| *pid > 0)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,7 +110,7 @@ mod tests {
     #[test]
     fn parse_pgrep_pids_ignores_non_pid_lines() {
         assert_eq!(
-            parse_pgrep_pids("123\nnot-a-pid\n456 webtorrent\n0\n"),
+            crate::platform::parse_pids("123\nnot-a-pid\n456 webtorrent\n0\n"),
             vec![123, 456]
         );
     }

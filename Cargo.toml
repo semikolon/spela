@@ -43,7 +43,7 @@ listenfd = "1"
 # Fix matches on `Some(res)` with an explicit Err arm, the shape the persistence loop in
 # the same file already uses, and selects `biased` so checks in hand finish first.
 # Branch: semikolon/rqbit fix-incoming-listener-starvation. PR upstream pending.
-librqbit = { git = "https://github.com/semikolon/rqbit", rev = "1a354e6c7e51f097aafe8c73a9b2bb4da16010c3", default-features = false, features = ["rust-tls"] }
+librqbit = { git = "https://github.com/semikolon/rqbit", rev = "9794c698159f8322177a8490cbc599995a776874", default-features = false, features = ["rust-tls"] }
 
 # Apr 30, 2026: rustls 0.23+ requires an explicit `CryptoProvider::install_default()`
 # call before any TLS use when multiple provider crates can coexist transitively.
@@ -74,3 +74,12 @@ tempfile = "3.27.0"
 strip = true
 lto = true
 opt-level = "z"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Threading",
+] }

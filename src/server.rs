@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -1110,6 +1109,9 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
 async fn shutdown_signal() {
     use tokio::signal;
     let terminate = async {
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+        #[cfg(unix)]
         match signal::unix::signal(signal::unix::SignalKind::terminate()) {
             Ok(mut s) => {
                 s.recv().await;
@@ -4633,10 +4635,7 @@ fn do_cleanup(state: &SharedState) {
         }
         let md = std::fs::canonicalize(&md).unwrap_or(md);
         let scoped = md.join("transcoded_hls");
-        let pattern = format!("ffmpeg.*{}", scoped.to_string_lossy());
-        let _ = std::process::Command::new("pkill")
-            .args(["-9", "-f", &pattern])
-            .output();
+        crate::platform::kill_ffmpeg_writing(&scoped);
     }
 
     // --- CORRUPT-SOURCE DETECTION ---
@@ -7955,7 +7954,7 @@ fn is_physically_full(path: &std::path::Path, expected_bytes: u64) -> bool {
         // Sparse files have blocks() * 512 < logical_size.
         // Missing allocation is not filesystem overhead. A percentage allowance
         // lets near-complete torrents bypass piece-aware streaming and serve zeros.
-        let physical_size = meta.blocks() * 512;
+        let physical_size = crate::platform::allocated_bytes(path, &meta);
         if !allocation_covers_file(physical_size, logical_size) {
             tracing::warn!(
                 "Local Bypass: File is sparse (physical {} < logical {}). Rejecting.",
@@ -8018,7 +8017,7 @@ fn top_level_file_is_healthy(path: &std::path::Path, _expected_bytes: u64) -> bo
         if logical_size < MIN_MOVIE_SIZE_BYTES {
             return false;
         }
-        let physical_size = meta.blocks() * 512;
+        let physical_size = crate::platform::allocated_bytes(path, &meta);
         if !allocation_covers_file(physical_size, logical_size) {
             tracing::warn!(
                 "Local Bypass: Top-level file is sparse (physical {} < logical {}). Rejecting.",
@@ -8043,7 +8042,7 @@ fn phys_logical_bytes(path: &std::path::Path) -> (u64, u64) {
         Err(_) => return (0, 0),
     };
     if meta.is_file() {
-        return (meta.blocks() * 512, meta.len());
+        return (crate::platform::allocated_bytes(path, &meta), meta.len());
     }
     if meta.is_dir() {
         let (mut phys, mut logi) = (0u64, 0u64);
@@ -8054,7 +8053,7 @@ fn phys_logical_bytes(path: &std::path::Path) -> (u64, u64) {
                 let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
                 if (ext == "mkv" || ext == "mp4") && !fname.starts_with("transcoded") {
                     if let Ok(m) = std::fs::metadata(&p) {
-                        phys += m.blocks() * 512;
+                        phys += crate::platform::allocated_bytes(&p, &m);
                         logi += m.len();
                     }
                 }

@@ -1,5 +1,4 @@
 use anyhow::Result;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -85,24 +84,7 @@ pub fn check_space(media_dir: &Path) -> Result<Option<String>> {
 /// `None` on any failure (missing binary, non-zero exit, parse error, etc.)
 /// so callers can treat the safety floor as best-effort.
 fn fs_free_mb(path: &Path) -> Option<u64> {
-    let output = std::process::Command::new("df")
-        .args(["-Pk"]) // POSIX output (no line wrapping), 1K blocks
-        .arg(path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?;
-    // Header is line 0; data line is line 1 in POSIX mode (no wrap).
-    let data = text.lines().nth(1)?;
-    // Columns: Filesystem, 1K-blocks, Used, Available, Capacity, Mounted-on
-    let cols: Vec<&str> = data.split_whitespace().collect();
-    if cols.len() < 4 {
-        return None;
-    }
-    let available_kb: u64 = cols[3].parse().ok()?;
-    Some(available_kb / 1024)
+    crate::platform::free_mb(path)
 }
 
 /// Smart Disk Hygiene: age-based prune of media_dir entries, as a PLAN.
@@ -467,7 +449,7 @@ pub fn dir_size(path: &Path) -> Result<u64> {
     if path.is_file() {
         // Unix reports allocated storage in 512-byte blocks regardless of the
         // filesystem's own block size, so this is the correct conversion.
-        total += path.metadata()?.blocks() * 512;
+        total += crate::platform::allocated_bytes(path, &path.metadata()?);
     } else if path.is_dir() {
         for entry in std::fs::read_dir(path)? {
             total += dir_size(&entry?.path())?;
@@ -909,7 +891,6 @@ mod tests {
 /// Returns None when the platform or filesystem does not support SEEK_HOLE, so callers
 /// fall back to whatever they showed before rather than displaying a wrong zero.
 pub fn contiguous_from(path: &std::path::Path, from_byte: u64) -> Option<u64> {
-    use std::os::unix::io::AsRawFd;
     let f = std::fs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     if from_byte >= size {
@@ -917,11 +898,8 @@ pub fn contiguous_from(path: &std::path::Path, from_byte: u64) -> Option<u64> {
     }
     // SEEK_HOLE past the last hole returns EOF, which is the correct answer for a
     // fully-downloaded file: everything ahead is contiguous.
-    let hole = unsafe { libc::lseek(f.as_raw_fd(), from_byte as i64, libc::SEEK_HOLE) };
-    if hole < 0 {
-        return None;
-    }
-    Some((hole as u64).saturating_sub(from_byte))
+    let hole = crate::platform::data_end(&f, from_byte, size)?;
+    Some(hole.saturating_sub(from_byte))
 }
 
 /// Contiguous runway expressed in SECONDS of video, which is what a viewer can act on.

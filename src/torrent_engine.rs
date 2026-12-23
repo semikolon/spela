@@ -298,10 +298,11 @@ impl TorrentEngine {
     /// full logical size immediately, so a placeholder holding nothing reports gigabytes.
     /// Only the block count says what is really there.
     fn physical_bytes(paths: impl Iterator<Item = PathBuf>) -> u64 {
-        use std::os::unix::fs::MetadataExt;
         paths
-            .filter_map(|p| std::fs::metadata(&p).ok())
-            .map(|m| m.blocks() * 512)
+            .filter_map(|p| {
+                let m = std::fs::metadata(&p).ok()?;
+                Some(crate::platform::allocated_bytes(&p, &m))
+            })
             .sum()
     }
 

@@ -3,6 +3,7 @@ mod books_app;
 mod cast;
 mod config;
 mod disk;
+mod platform;
 mod following;
 mod fresh;
 mod hls_cache;
