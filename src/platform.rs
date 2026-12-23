@@ -230,3 +230,62 @@ fn path_pattern(path: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod download_file_tests {
+    /// A torrent's file is created at full length before anything has arrived.
+    /// It must never be taken for a finished download, on NTFS either, where a
+    /// file is only sparse if the torrent library marks it so.
+    #[tokio::test]
+    async fn a_new_download_holds_no_bytes_until_they_arrive() {
+        use std::io::Write;
+        const LEN: usize = 64 * 1024 * 1024;
+        const HEAD: usize = 1024 * 1024;
+        let source = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        std::fs::write(source.path().join("film.mkv"), vec![7u8; LEN]).unwrap();
+        let torrent = librqbit::create_torrent(
+            &source.path().join("film.mkv"),
+            librqbit::CreateTorrentOptions::default(),
+        )
+        .await
+        .unwrap();
+        let session = librqbit::Session::new_with_opts(
+            downloads.path().to_path_buf(),
+            librqbit::SessionOptions {
+                disable_dht: true,
+                disable_dht_persistence: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let handle = session
+            .add_torrent(
+                librqbit::AddTorrent::from_bytes(torrent.as_bytes().unwrap()),
+                None,
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+
+        let path = downloads.path().join("film.mkv");
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(meta.len(), LEN as u64);
+        assert!(super::allocated_bytes(&path, &meta) < HEAD as u64);
+        assert_eq!(crate::disk::contiguous_from(&path, 0), Some(0));
+
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(&vec![7u8; HEAD]).unwrap();
+        file.sync_all().unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(super::allocated_bytes(&path, &meta) < LEN as u64);
+        let run = crate::disk::contiguous_from(&path, 0).unwrap();
+        assert!(
+            (HEAD as u64..=(HEAD + 65536) as u64).contains(&run),
+            "{run}"
+        );
+    }
+}

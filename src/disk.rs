@@ -824,6 +824,7 @@ mod tests {
 
     /// A symlink must never be followed out of the media dir, and tiny helper files
     /// (subtitles) are not cache pressure.
+    #[cfg(unix)]
     #[test]
     fn test_plan_free_space_skips_symlinks_and_tiny_files() {
         let dir = tempdir("plan_symlink");
@@ -944,6 +945,7 @@ mod runway_tests {
     /// The case that matters: a SPARSE file, which is what a downloading torrent is. The
     /// run must stop at the hole rather than reporting the logical length — reporting the
     /// whole file here is precisely the lie that percent-downloaded tells.
+    #[cfg(unix)]
     #[test]
     fn a_sparse_file_stops_at_the_first_hole() {
         let dir = std::env::temp_dir().join(format!("spela_runway_sp_{}", std::process::id()));

@@ -14618,6 +14618,7 @@ mod tests {
         .is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn nested_season_pack_never_follows_symlinked_directories() {
         let root = tempfile::tempdir().unwrap();
@@ -18072,6 +18073,7 @@ mod vlc_readiness_completeness_tests {
         assert!(allocation_covers_file(1_003_520, 1_000_000)); // block rounding
     }
 
+    #[cfg(unix)]
     #[test]
     fn near_complete_sparse_file_is_not_a_completed_download() {
         use std::os::unix::fs::MetadataExt;

@@ -1031,6 +1031,7 @@ mod tests {
         let _ = std::fs::remove_file(&outside);
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolve_under_roots_rejects_symlink_escape() {
         // A symlink INSIDE the root pointing OUTSIDE must be refused.
