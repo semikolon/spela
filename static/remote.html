@@ -1292,6 +1292,9 @@ async function recheckNow(){
   if(await probeServer()) markReachable(); else scheduleRecover();
 }
 async function api(path,{method="GET",body,signal}={}){
+  // A TV cannot be handed separate subtitles, so ask for them in the picture.
+  if(body && path.startsWith("/play") && document.documentElement.classList.contains("tv"))
+    body={...body, burn_subs:true};
   let r;
   try{
     r=await fetch(path,{method,signal,

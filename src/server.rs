@@ -1403,6 +1403,7 @@ fn maybe_resume_stream_on_boot(state: SharedState, prev: CurrentStream) {
             size: prev.size.clone(),
             poster_url: prev.poster_url.clone(),
             allow_marked: None,
+            burn_subs: None,
         };
         let r = play_request(&state, &mut req, SourceFallback::None).await;
         if let Some(err) = r.0.get("error").and_then(|e| e.as_str()) {
@@ -2181,6 +2182,9 @@ pub struct PlayRequest {
     /// row marked as one. See `refusal_for_marked`.
     #[serde(default, alias = "allow_cam")]
     pub allow_marked: Option<bool>,
+    /// Set by a viewer that cannot show separate subtitles (the TV app): burn
+    /// them into the picture even where the video would otherwise be copied.
+    pub burn_subs: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -2924,6 +2928,7 @@ pub(crate) fn replay_request_from_current(current: &CurrentStream, seek_to: f64)
         size: current.size.clone(),
         poster_url: current.poster_url.clone(),
         allow_marked: None,
+        burn_subs: None,
     }
 }
 
@@ -3917,7 +3922,8 @@ async fn do_play(
                     c == "hevc" || c == "h265" || c == "h.265"
                 })
                 && intro_path.is_none()
-                && seek_to.unwrap_or(0.0) <= 0.0;
+                && seek_to.unwrap_or(0.0) <= 0.0
+                && !(req.burn_subs == Some(true) && sub_path.is_some());
             if want_4k_passthrough && sub_path.is_some() {
                 tracing::info!("Browser HEVC pass-through: dropping burn-in subtitles (fmp4 stream-copy, no re-encode)");
             }
@@ -7408,6 +7414,7 @@ async fn navigate_episode(state: &SharedState, direction: i32) -> Json<Value> {
         size: Some(best.size.clone()),
         poster_url: result.show.as_ref().and_then(|s| s.poster_url.clone()),
         allow_marked: None,
+        burn_subs: None,
     };
 
     handle_play(State(state.clone()), Json(play_req)).await
