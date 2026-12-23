@@ -40,7 +40,7 @@ function extract(name) {
   throw new Error(`unbalanced braces extracting ${name}()`);
 }
 
-const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "splitOldies"];
+const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "shelfName", "splitShelves"];
 const bodies = NAMES.map(extract).join("\n");
 const api = new Function(`${bodies}\nreturn {${NAMES.join(",")}};`)();
 
@@ -51,15 +51,16 @@ const eq = (got, want, what) => {
   console.log(`  ${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : ` — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
 };
 
-// --- splitOldies: films flagged `oldie` get their own To Watch shelf --------------
+// --- splitShelves: named shelves on To Watch, films and series ----------------------
 {
-  const got = api.splitOldies([
-    { title: "Old", oldie: true }, { title: "New" },
-    { title: "Old but seen", oldie: true, watched: true }, { title: "New but seen", watched: true },
-  ]);
-  eq(got.oldies.map((x) => x.title), ["Old"], "unseen flagged films go to the oldies shelf");
-  eq(got.rest.map((x) => x.title), ["New"], "other unseen films stay in the Movies list");
-  eq(api.splitOldies(undefined), { oldies: [], rest: [] }, "a missing list is two empty ones");
+  const got = api.splitShelves(
+    [{ title: "Laura", oldie: true }, { title: "Arrival" }, { title: "Seen", oldie: true, watched: true }],
+    [{ title: "Broen", shelf: "Nordic crime and noir" }, { title: "Legion" }]);
+  eq([...got.shelves.keys()], ["Great oldies", "Nordic crime and noir"], "the flag and a named shelf both count");
+  eq(got.shelves.get("Great oldies").map(x => x.title), ["Laura"], "a watched title leaves its shelf");
+  eq(got.shelves.get("Nordic crime and noir")[0].media_type, "tv", "a shelved series stays a series");
+  eq([got.rest.movies.map(x => x.title), got.rest.series.map(x => x.title)], [["Arrival"], ["Legion"]], "the rest keeps its list");
+  eq(api.splitShelves(undefined, undefined).shelves.size, 0, "missing lists give no shelves");
 }
 
 // --- searchQueryFor: the fix for the Furious poster mismatch ---------------------

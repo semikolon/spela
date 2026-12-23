@@ -115,10 +115,3 @@ mod tests {
         );
     }
 }
-
-// Minimal libc bindings for kill()
-mod libc {
-    extern "C" {
-        pub fn kill(pid: i32, sig: i32) -> i32;
-    }
-}

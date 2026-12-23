@@ -1869,31 +1869,40 @@ function renderPickPanel(){
   btn.onclick=()=>runPick(btn,out);
   box.append(btn,out); return box;
 }
-// "Great oldies": To Watch films flagged `oldie` in watchlist.json get their own shelf
-// (tone and premise from `why`), collapsed until asked for and remembered once opened.
-function splitOldies(arr){
-  const unseen=(arr||[]).filter(x=>!x.watched);
-  return {oldies:unseen.filter(x=>x.oldie), rest:unseen.filter(x=>!x.oldie)};
+// Named shelves: a To Watch entry with `shelf: "<name>"` in watchlist.json (or the older
+// `oldie` flag, meaning "Great oldies") is shown on that shelf, with its premise from `why`,
+// collapsed until asked for and remembered once opened.
+function shelfName(x){ return x.shelf || (x.oldie ? "Great oldies" : ""); }
+function splitShelves(movies,series){
+  const shelves=new Map(), rest={movies:[],series:[]};
+  for(const [kind,arr,type] of [["movies",movies,"movie"],["series",series,"tv"]]){
+    for(const x of (arr||[]).filter(x=>!x.watched)){
+      const name=shelfName(x);
+      if(!name){ rest[kind].push(x); continue; }
+      if(!shelves.has(name)) shelves.set(name,[]);
+      shelves.get(name).push({...x,media_type:type});
+    }
+  }
+  return {shelves,rest};
 }
-const OLDIES_OPEN_KEY="spela.oldiesOpen";
-function oldiesShelf(items,picks){
-  if(!items.length) return null;
+function shelfSection(name,items,picks){
+  const key="spela.shelfOpen."+name;
   const sec=el("div",{className:"oldies"});
   const head=el("button",{className:"twhead twtoggle"});
   const body=el("div",{className:"following"});
   const open=()=>body.classList.contains("on");
-  const label=()=>{ head.textContent=(open()?"▾ ":"▸ ")+"Great oldies · "+items.length;
+  const label=()=>{ head.textContent=(open()?"▾ ":"▸ ")+name+" · "+items.length;
     head.setAttribute("aria-expanded",String(open())); };
   // Cards are built on first opening, so a closed shelf costs no lookups.
   const build=()=>{ if(body.firstChild) return;
     const list=el("div",{className:"folist recgrid taste-sorted"});
-    items.map(x=>({...x,media_type:"movie",rt_score:x.rt_score??x.rt}))
-      .map(x=>applyTasteBoost(withCachedRt(x),picks,false)).sort(compareTasteItems)
+    items.map(x=>({...x,rt_score:x.rt_score??x.rt}))
+      .map(x=>applyTasteBoost(withCachedRt(x),picks,x.media_type==="tv")).sort(compareTasteItems)
       .forEach(x=>list.appendChild(recItem(x)));
     body.appendChild(list); };
   head.onclick=()=>{ body.classList.toggle("on"); if(open()) build(); label();
-    try{ localStorage.setItem(OLDIES_OPEN_KEY,open()?"1":"0"); }catch{} };
-  try{ if(localStorage.getItem(OLDIES_OPEN_KEY)==="1"){ body.classList.add("on"); build(); } }catch{}
+    try{ localStorage.setItem(key,open()?"1":"0"); }catch{} };
+  try{ if(localStorage.getItem(key)==="1"){ body.classList.add("on"); build(); } }catch{}
   label(); sec.append(head,body); return sec;
 }
 async function renderToWatch(){
@@ -1919,8 +1928,8 @@ async function renderToWatch(){
   out.innerHTML="";
   const wrap=el("div",{className:"detail"});
   wrap.appendChild(renderPickPanel());
-  const {oldies,rest}=splitOldies(d.movies);
-  const shelf=oldiesShelf(oldies,picks); if(shelf) wrap.appendChild(shelf);
+  const {shelves,rest}=splitShelves(d.movies,d.series);
+  shelves.forEach((items,name)=>wrap.appendChild(shelfSection(name,items,picks)));
   // New releases the server gathers with their Rotten Tomatoes scores. New episodes of followed
   // shows are on Home only (2026-12-07).
   const fr=el("div",{className:"following"}); wrap.appendChild(fr);
@@ -1929,12 +1938,12 @@ async function renderToWatch(){
   try{ const rc=el("div",{className:"following"});
     fillRecommended(rc,picks); if(rc.classList.contains("on")) wrap.appendChild(rc);
   }catch{}
-  const series=mk(d.series,true), movies=mk(rest,false);
+  const series=mk(rest.series,true), movies=mk(rest.movies,false);
   if(series.length){ wrap.appendChild(el("div",{className:"twhead",textContent:`Series · ${series.length}`}));
     const box=el("div",{className:"sources open taste-sorted"}); series.forEach(r=>box.appendChild(r)); wrap.appendChild(box); }
   if(movies.length){ wrap.appendChild(el("div",{className:"twhead",textContent:`Movies · ${movies.length}`}));
     const box=el("div",{className:"sources open taste-sorted"}); movies.forEach(r=>box.appendChild(r)); wrap.appendChild(box); }
-  if(!series.length&&!movies.length&&!oldies.length) wrap.appendChild(el("div",{className:"state",textContent:"To-watch list is empty."}));
+  if(!series.length&&!movies.length&&!shelves.size) wrap.appendChild(el("div",{className:"state",textContent:"To-watch list is empty."}));
   // The Watched archive moved to its own #/rewatch view (2026-08-27); keeping a
   // second copy here made To-Watch a list of both what he has not seen AND what he
   // has, which is two different questions on one page.
