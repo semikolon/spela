@@ -495,6 +495,38 @@ fn srt_to_vtt(srt: &str) -> String {
     vtt
 }
 
+/// A subtitle file lying beside one of the household's own films, as UTF-8 in
+/// `media_dir`. `film.sv.srt` wins over `film.srt`, which wins over `film.en.srt`.
+/// Files that are not UTF-8 are read as Latin-1, which older Swedish ones are.
+pub fn sidecar_subtitle(film: &Path, media_dir: &Path) -> Option<PathBuf> {
+    let stem = film.file_stem()?.to_str()?;
+    let dir = film.parent()?;
+    let bytes = [".sv.srt", ".swe.srt", ".srt", ".en.srt", ".eng.srt"]
+        .iter()
+        .find_map(|end| std::fs::read(dir.join(format!("{stem}{end}"))).ok())?;
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect());
+    let out = media_dir.join("subtitle_sidecar.srt");
+    std::fs::write(&out, text.trim_start_matches('\u{feff}')).ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod sidecar_tests {
+    use super::sidecar_subtitle;
+
+    #[test]
+    fn a_swedish_file_beside_the_film_wins_and_old_encodings_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("Film (2020).mkv");
+        assert!(sidecar_subtitle(&film, dir.path()).is_none());
+        std::fs::write(dir.path().join("Film (2020).en.srt"), "Hello").unwrap();
+        std::fs::write(dir.path().join("Film (2020).sv.srt"), b"Hej d\xe5").unwrap();
+        let out = sidecar_subtitle(&film, dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "Hej då");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{iso639_1_to_2, srt_to_vtt};

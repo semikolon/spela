@@ -3658,6 +3658,14 @@ async fn do_play(
     } else {
         None
     };
+    // A film from the library carries no database id to fetch by, so take the
+    // subtitle file beside it.
+    if !no_subs && req.imdb_id.is_none() {
+        subtitle_srt_path = local_source_for_subs
+            .as_deref()
+            .and_then(|film| subtitles::sidecar_subtitle(film, &media_dir));
+        has_subtitles = subtitle_srt_path.is_some();
+    }
     if !no_subs {
         if let Some(imdb_id) = &req.imdb_id {
             let client = reqwest::Client::new();
