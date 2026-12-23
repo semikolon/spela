@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://spela.local/tv" version="1.0.0" viewmodes="maximized">
+  <tizen:application id="SpelaTvApp.spela" package="SpelaTvApp" required_version="4.0"/>
+  <tizen:profile name="tv-samsung"/>
+  <name>spela</name>
+  <icon src="icon.png"/>
+  <content src="index.html"/>
+  <access origin="*" subdomains="true"/>
+  <tizen:allow-navigation>*</tizen:allow-navigation>
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <tizen:setting screen-orientation="landscape" background-support="disable"/>
+</widget>
