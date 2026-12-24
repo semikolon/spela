@@ -7737,7 +7737,10 @@ pub(crate) fn find_local_bypass_match(
     // directory instead of short-circuiting costs one stat per candidate.
     let mut best: Option<(u64, std::path::PathBuf)> = None;
     for (folder_name, path, is_dir) in crate::library_origin::root_entries(media_dir) {
-        if !title_tokens_match(&folder_name, name_match_title) {
+        // The library view asks by the entry's exact name, which the token
+        // match misses for an episode (its marker is stripped from the request).
+        let exact = folder_name.eq_ignore_ascii_case(title);
+        if !exact && !title_tokens_match(&folder_name, name_match_title) {
             continue;
         }
         let matches_year = if title.contains("2026") {
@@ -16900,6 +16903,29 @@ mod tests {
         assert!(!compute_host_allowlist(&config).contains("spela.local"));
         config.announce_name = "Spela".into();
         assert!(compute_host_allowlist(&config).contains("spela.local"));
+    }
+
+    #[test]
+    fn a_library_episode_plays_by_its_own_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "Dexter.S08E07.HDTV.x264-ASAP.mp4",
+            "Show.And.Co.S01E01.The.Start.1080p.HDTV.x264-GRP.mkv",
+        ] {
+            let file = dir.path().join(name);
+            std::fs::File::create(&file)
+                .unwrap()
+                .set_len(400 * 1024 * 1024)
+                .unwrap();
+            for root in [dir.path(), file.as_path()] {
+                let got = find_local_bypass_match(root, name, None, 0, &Default::default());
+                assert_eq!(
+                    got.as_deref(),
+                    Some(file.as_path()),
+                    "{name} under {root:?}"
+                );
+            }
+        }
     }
 
     #[test]
