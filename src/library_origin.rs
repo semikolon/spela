@@ -213,6 +213,48 @@ pub struct LibraryEntry {
     /// frontend renders a clean titled fallback tile on `None` (AC-3.2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poster_url: Option<String>,
+    /// The folder the film sits in, for the library view's sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// A readable name for a library folder: on a network share, the path inside
+/// the share (or the share's own name); otherwise the folder's name.
+pub fn folder_label(dir: &str) -> String {
+    let unc = dir.starts_with("//") || dir.starts_with("\\\\");
+    let parts: Vec<&str> = dir.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    if unc && parts.len() > 2 {
+        parts[2..].join(" / ")
+    } else {
+        parts.last().copied().unwrap_or_default().to_string()
+    }
+}
+
+/// What a `library_dirs` entry holds: a folder's entries, or, when it names a
+/// single film, that file alone. `(name, path, is_dir)`.
+pub fn root_entries(root: &Path) -> Vec<(String, PathBuf, bool)> {
+    if root.is_file() {
+        let name = root.file_name().map(|n| n.to_string_lossy().to_string());
+        return name
+            .map(|n| vec![(n, root.to_path_buf(), false)])
+            .unwrap_or_default();
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            (ft.is_file() || ft.is_dir()).then(|| {
+                (
+                    e.file_name().to_string_lossy().to_string(),
+                    e.path(),
+                    ft.is_dir(),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Lowercase-preserving separator normalisation: `.`/`_`/`(`/`)`/`[`/`]`
@@ -382,17 +424,15 @@ fn list_inner_media(dir: &Path) -> Vec<(String, u64, String)> {
 pub fn enumerate_library(roots: &[PathBuf]) -> Vec<LibraryEntry> {
     let mut out: Vec<LibraryEntry> = Vec::new();
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
+        let dir = if root.is_file() {
+            root.parent().unwrap_or(root)
+        } else {
+            root
         };
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            let raw_name = entry.file_name().to_string_lossy().to_string();
-
-            let (size_bytes, container) = if ft.is_file() {
-                let p = entry.path();
+        let folder = folder_label(&dir.to_string_lossy());
+        for (raw_name, path, is_dir) in root_entries(root) {
+            let (size_bytes, container) = if !is_dir {
+                let p = path.clone();
                 let ext = p
                     .extension()
                     .and_then(|e| e.to_str())
@@ -404,16 +444,14 @@ pub fn enumerate_library(roots: &[PathBuf]) -> Vec<LibraryEntry> {
                 }
                 let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 (sz, ext)
-            } else if ft.is_dir() {
-                match largest_inner_media(&entry.path()) {
+            } else {
+                match largest_inner_media(&path) {
                     Some(v) => v,
                     None => continue,
                 }
-            } else {
-                continue;
             };
-            let file_count = if ft.is_dir() {
-                let n = list_inner_media(&entry.path()).len();
+            let file_count = if is_dir {
+                let n = list_inner_media(&path).len();
                 (n > 1).then_some(n as u32)
             } else {
                 None
@@ -431,6 +469,7 @@ pub fn enumerate_library(roots: &[PathBuf]) -> Vec<LibraryEntry> {
                 container,
                 file_count,
                 poster_url: None,
+                folder: Some(folder.clone()),
             });
         }
     }
@@ -1133,6 +1172,38 @@ mod tests {
         );
         // Bare numeric-title folder, no release year → no false year.
         assert_eq!(parse_library_name("2012"), ("2012".to_string(), None));
+    }
+
+    #[test]
+    fn folder_label_reads_share_paths() {
+        assert_eq!(folder_label("//nas/Public/Shared Videos"), "Shared Videos");
+        assert_eq!(
+            folder_label("//nas/Public/Pictures/Phone"),
+            "Pictures / Phone"
+        );
+        assert_eq!(folder_label("\\\\nas\\Films"), "Films");
+        assert_eq!(folder_label("/mnt/films/"), "films");
+    }
+
+    #[test]
+    fn a_single_film_can_be_a_library_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("Lone.Film.2019.1080p.mkv");
+        std::fs::File::create(&film)
+            .unwrap()
+            .set_len(MIN_LIBRARY_FILE_BYTES + 1)
+            .unwrap();
+        std::fs::write(dir.path().join("holiday.mp4"), b"x").unwrap();
+        let got = enumerate_library(std::slice::from_ref(&film));
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].title.as_str(), got[0].year),
+            ("Lone Film", Some(2019))
+        );
+        assert_eq!(
+            got[0].folder,
+            Some(folder_label(&dir.path().to_string_lossy()))
+        );
     }
 
     #[test]

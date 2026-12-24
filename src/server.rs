@@ -7736,14 +7736,7 @@ pub(crate) fn find_local_bypass_match(
     // `expected_bytes` (see `better_bypass_candidate`). Scanning the whole
     // directory instead of short-circuiting costs one stat per candidate.
     let mut best: Option<(u64, std::path::PathBuf)> = None;
-    let entries = std::fs::read_dir(media_dir).ok()?;
-    for entry in entries.flatten() {
-        let file_type = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
-        };
-        let folder_name = entry.file_name().to_string_lossy().to_string();
-
+    for (folder_name, path, is_dir) in crate::library_origin::root_entries(media_dir) {
         if !title_tokens_match(&folder_name, name_match_title) {
             continue;
         }
@@ -7776,7 +7769,6 @@ pub(crate) fn find_local_bypass_match(
             continue;
         }
 
-        let path = entry.path();
         let has_done_marker = path.join(".spela_done").exists();
         // If the DIR name itself already names the requested episode, it's a
         // single-episode folder whose inner file may be generically named
@@ -7786,7 +7778,7 @@ pub(crate) fn find_local_bypass_match(
         let dir_name_has_episode =
             required_se.is_some_and(|se| name_matches_episode(&folder_name, se));
 
-        if file_type.is_dir() {
+        if is_dir {
             {
                 for sub_path in nested_release_files(&path, 3) {
                     let fname = sub_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -7816,7 +7808,7 @@ pub(crate) fn find_local_bypass_match(
                     }
                 }
             }
-        } else if file_type.is_file() {
+        } else {
             let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
             // Episode gate for a top-level file: with the episode-stripped

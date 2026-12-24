@@ -320,6 +320,7 @@
 
   /* ---- states ---- */
   .state{padding:3rem 1rem;text-align:center;color:var(--dim)}
+  .libfolder{margin:1.4rem 0 .6rem;font-size:1rem;opacity:.75}
   .libbar{display:flex;align-items:center;justify-content:space-between;color:var(--dim);font-size:.82rem;margin:.1rem .15rem .7rem}
   .srcbtn{background:var(--bg3);border:1px solid var(--line);border-radius:9px;padding:.45rem .9rem;color:var(--fg);font-weight:700;font-size:.85rem}
   .srcbtn:active{border-color:var(--accent2)}
@@ -3901,8 +3902,7 @@ function paintLibrary(){
   bar.appendChild(el("span",{textContent:`${lib.length} in library`}));
   const rb=el("button",{className:"srcbtn",textContent:"↻ Refresh"});
   rb.onclick=()=>renderLibrary(true); bar.appendChild(rb);
-  const grid=el("div",{className:"grid"});
-  lib.forEach(e=>grid.appendChild(posterCard({
+  const card=e=>posterCard({
     poster:e.poster_url, title:e.title, year:e.year,
     cta:e.file_count>1?`Choose from ${e.file_count} episodes`:"Play",
     packCount:e.file_count>1?e.file_count:0,
@@ -3910,8 +3910,17 @@ function paintLibrary(){
     // poster, so playing it blind picks whichever file the matcher lands on
     // and never says which. 2026-08-26.
     onPlay:()=>e.file_count>1?openPackChooser(e):doPlayLibrary(e), clickPlays:true
-  })));
-  out.append(bar,grid);
+  });
+  // One section per folder the films sit in, the fullest first.
+  const folders=new Map();
+  lib.forEach(e=>{ const f=e.folder||""; if(!folders.has(f)) folders.set(f,[]); folders.get(f).push(e); });
+  out.append(bar);
+  [...folders].sort((a,b)=>b[1].length-a[1].length).forEach(([name,items])=>{
+    if(folders.size>1) out.appendChild(el("h3",{className:"libfolder",textContent:name||"Other"}));
+    const grid=el("div",{className:"grid"});
+    items.forEach(e=>grid.appendChild(card(e)));
+    out.appendChild(grid);
+  });
 }
 
 /* ---------- target picker ---------- */
