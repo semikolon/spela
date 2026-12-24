@@ -1623,6 +1623,7 @@ async function openInVlc(id,title,poster){
   }catch(e){ /* timeout / network — proceed, VLC has its own reconnect */ }
   if(gen!==S.vlcGen) return;   // cancelled while probing
   endWarming();
+  if(S.target&&S.target.kind==="tv") return sendToTv({title:title||"spela", url});
   // 2026-08-04: VLC-on-this-Mac becomes a controllable now-view (parity with
   // Chromecast). The Mac-side spela-vlc-bridge relays pause/resume/seek from the
   // web remote to VLC's HTTP interface; its /position POST feeds the scrubber.
@@ -3801,15 +3802,15 @@ function attachPhoneVideo(v,src){
 /* ---------- A DLNA TV: the server hands it the file ---------- */
 async function playOnTv(spec){
   const title=spec.vlcTitle||spec.label||spec.body.title||"";
-  let body={title:spec.body.title||title, file:spec.libraryFile||null};
+  // A search result goes the VLC way, for its wait-until-ready and its next
+  // source when one is dead; openInVlc hands the address to the TV at the end.
   if(!spec.library){
     if(spec.resultId==null){ toast("Tap a source (or Play best) to put it on the TV"); return; }
-    toast("Preparing for the TV…");
-    const m3u=await fetch("/vlc/"+spec.resultId+"/open.m3u").then(r=>r.ok?r.text():"").catch(()=>"");
-    const url=(m3u.split("\n").find(l=>l.startsWith("http"))||"").trim();
-    if(!url){ toast("No stream for that source"); return; }
-    body={title, url};
+    return openInVlc(spec.resultId, title, spec.poster);
   }
+  await sendToTv({title:spec.body.title||title, file:spec.libraryFile||null});
+}
+async function sendToTv(body){
   toast("Sending to "+S.target.name+"…");
   const r=await api("/tv/play",{method:"POST",body}).catch(()=>null);
   toast(r&&r.ok ? "Playing on "+S.target.name+" — use the TV remote" : ((r&&r.error)||"spela unreachable"));
