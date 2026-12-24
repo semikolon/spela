@@ -16913,10 +16913,8 @@ mod tests {
             "Show.And.Co.S01E01.The.Start.1080p.HDTV.x264-GRP.mkv",
         ] {
             let file = dir.path().join(name);
-            std::fs::File::create(&file)
-                .unwrap()
-                .set_len(400 * 1024 * 1024)
-                .unwrap();
+            // Real bytes: the health check refuses a sparse file.
+            std::fs::write(&file, vec![1u8; 101 * 1024 * 1024]).unwrap();
             for root in [dir.path(), file.as_path()] {
                 let got = find_local_bypass_match(root, name, None, 0, &Default::default());
                 assert_eq!(
