@@ -988,7 +988,7 @@ button:disabled{opacity:.45;cursor:default}
     <a href="#/home" data-v="home" data-ic="home" aria-label="Home"><span class="lbl">Home</span></a>
     <a href="#/search" data-v="search" data-ic="search" aria-label="Search"><span class="lbl">Search</span></a>
     <a href="#/library" data-v="library" data-ic="library" aria-label="Library"><span class="lbl">Library</span></a>
-    <a href="#/streaming" data-v="streaming" data-ic="tv" aria-label="Streaming" id="navStreaming" hidden><span class="lbl">Streaming</span></a>
+    <a href="#/streaming" data-v="streaming" data-ic="play" aria-label="Streaming" id="navStreaming" hidden><span class="lbl">Streaming</span></a>
     <a href="#/now" data-v="now" data-ic="tv" aria-label="Now playing"><span class="lbl">Now</span></a>
     <a href="#/towatch" data-v="towatch" data-ic="film" aria-label="To Watch"><span class="lbl">To Watch</span></a>
     <a href="#/rewatch" data-v="rewatch" data-ic="refresh" aria-label="Rewatch"><span class="lbl">Rewatch</span></a>
@@ -3991,7 +3991,7 @@ function openSheet(){
     const all=(d&&d.targets)||[];
     const tvs=all.filter(x=>!isAudioOnly(x));
     list.innerHTML="";
-    if(!tvs.length) list.appendChild(el("div",{className:"state",textContent:
+    if(!tvs.length && !(d&&d.tv)) list.appendChild(el("div",{className:"state",textContent:
       d&&d.error?("Discovery failed: "+d.error):"No video targets found on the network."}));
     tvs.forEach(d2=>{
       const o=el("button",{className:"topt"});
