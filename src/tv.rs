@@ -116,14 +116,19 @@ async fn soap(client: &reqwest::Client, control: &str, action: &str, args: &str)
     Ok(text)
 }
 
-/// Start `video_url` on the renderer described at `description_url`.
-pub async fn play(
-    description_url: &str,
-    title: &str,
-    video_url: &str,
-    sub_url: Option<&str>,
-    mime: &str,
-) -> Result<()> {
+/// Pause, resume or stop whatever the renderer is playing.
+pub async fn control(description_url: &str, action: &str) -> Result<()> {
+    let (name, args) = match action {
+        "play" => ("Play", "<Speed>1</Speed>"),
+        "pause" => ("Pause", ""),
+        "stop" => ("Stop", ""),
+        _ => return Err(anyhow!("unknown action")),
+    };
+    let (client, control) = connect(description_url).await?;
+    soap(&client, &control, name, args).await.map(drop)
+}
+
+async fn connect(description_url: &str) -> Result<(reqwest::Client, String)> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()?;
@@ -135,6 +140,18 @@ pub async fn play(
         .text()
         .await?;
     let control = control_url(description_url, &xml)?;
+    Ok((client, control))
+}
+
+/// Start `video_url` on the renderer described at `description_url`.
+pub async fn play(
+    description_url: &str,
+    title: &str,
+    video_url: &str,
+    sub_url: Option<&str>,
+    mime: &str,
+) -> Result<()> {
+    let (client, control) = connect(description_url).await?;
     // A TV that is already playing refuses a new address until stopped.
     let _ = soap(&client, &control, "Stop", "").await;
     let args = format!(

@@ -3816,6 +3816,24 @@ async function sendToTv(body){
   toast(r&&r.ok ? "Playing on "+S.target.name+" — use the TV remote" : ((r&&r.error)||"spela unreachable"));
 }
 
+/* ---------- Pause and stop for the TV, whatever its own remote allows ---------- */
+function tvBar(){
+  let bar=$("#tvBar");
+  if(!(S.target&&S.target.kind==="tv")){ if(bar) bar.remove(); return; }
+  if(bar) return;
+  bar=el("div",{id:"tvBar"});
+  bar.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#14141a";
+  [["pause","Pause"],["play","Play"],["stop","Stop"]].forEach(([action,label])=>{
+    const b=el("button",{className:"topt",textContent:label});
+    b.style.cssText="flex:1;justify-content:center;margin:0";
+    b.onclick=async()=>{ const r=await api("/tv/control",{method:"POST",body:{action}}).catch(()=>null);
+      toast(r&&r.ok ? label+" sent to the TV" : ((r&&r.error)||"spela unreachable")); };
+    bar.appendChild(b);
+  });
+  document.body.appendChild(bar);
+}
+setInterval(tvBar,1000);
+
 /* ---------- Streaming: what is watched in other apps on the Apple TV ---------- */
 async function renderStreaming(){
   const out=$("#streamingOut"); if(!out) return;

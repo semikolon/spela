@@ -888,6 +888,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         .route("/prev", post(handle_prev))
         .route("/targets", get(handle_targets))
         .route("/tv/play", post(handle_tv_play))
+        .route("/tv/control", post(handle_tv_control))
         .route("/tv/{name}", get(handle_tv_file))
         .route("/streaming", get(handle_streaming))
         .route("/streaming/report", post(handle_streaming_report))
@@ -981,7 +982,11 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         // and references the ffmpeg-written media playlist by relative path.
         // 2026-07-13: "Open in VLC" — serve any resolved on-disk source raw
         // (Range) for direct VLC playback (native HEVC/DV, full seek, no HLS).
-        .route("/vlc/{id}/stream", get(handle_vlc_stream))
+        // The DLNA headers let a TV pause and seek; VLC ignores them.
+        .route(
+            "/vlc/{id}/stream",
+            get(handle_vlc_stream).layer(axum::middleware::map_response(with_dlna_headers)),
+        )
         .route("/vlc/{id}/ready", get(handle_vlc_ready))
         .route("/vlc/{id}/open.m3u", get(handle_vlc_playlist))
         .route("/vlc/{id}/sub.srt", get(handle_vlc_sub))
@@ -8394,6 +8399,31 @@ async fn tv_subtitle(state: &SharedState, film: &std::path::Path, name: &str) ->
         .map(|b| crate::tv::srt_for_tv(&b))
 }
 
+async fn with_dlna_headers(mut response: axum::response::Response) -> axum::response::Response {
+    let out = response.headers_mut();
+    out.insert(
+        "transferMode.dlna.org",
+        "Streaming".parse().expect("static"),
+    );
+    out.insert(
+        "contentFeatures.dlna.org",
+        crate::tv::DLNA_FEATURES.parse().expect("static"),
+    );
+    response
+}
+
+/// `POST /tv/control` `{"action": "pause"|"play"|"stop"}`.
+async fn handle_tv_control(
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+    match crate::tv::control(&state.config.dlna_tv, action).await {
+        Ok(()) => Json(json!({"ok": true})),
+        Err(e) => Json(json!({"ok": false, "error": e.to_string()})),
+    }
+}
+
 /// `GET /tv/film.<ext>` and `/tv/subs.srt`: what the TV fetches.
 async fn handle_tv_file(
     State(state): State<SharedState>,
@@ -8415,16 +8445,8 @@ async fn handle_tv_file(
         };
     }
     let mime = crate::tv::mime_for(&name);
-    let mut response = serve_static_with_range(path, mime, &headers).await;
+    let mut response = with_dlna_headers(serve_static_with_range(path, mime, &headers).await).await;
     let out = response.headers_mut();
-    out.insert(
-        "transferMode.dlna.org",
-        "Streaming".parse().expect("static"),
-    );
-    out.insert(
-        "contentFeatures.dlna.org",
-        crate::tv::DLNA_FEATURES.parse().expect("static"),
-    );
     if subs.is_some() {
         let url = format!(
             "http://{}:{}/tv/subs.srt",
