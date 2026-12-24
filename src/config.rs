@@ -112,6 +112,17 @@ pub struct Config {
     /// Empty (the default) announces nothing.
     #[serde(default)]
     pub announce_name: String,
+    /// A TV to offer as a play target, over DLNA: its description address, e.g.
+    /// `http://192.168.1.60:9197/dmr` (Samsung). Empty (the default): none.
+    #[serde(default)]
+    pub dlna_tv: String,
+    /// What the play-target list calls that TV.
+    #[serde(default)]
+    pub dlna_tv_name: String,
+    /// Command that runs `helpers/appletv.py`, to keep a list of what is
+    /// streamed on an Apple TV. Empty (the default): the feature is off.
+    #[serde(default)]
+    pub appletv_helper: Vec<String>,
     /// URL of a renderer's `/watch` endpoint: a small computer beside a TV
     /// that fetches the stream from spela and decodes it itself (the kiosk
     /// daemon in the companion kiosk project is one). When set, the web remote
@@ -310,6 +321,9 @@ impl Default for Config {
             vod_manifest_padded: true,
             allowed_hosts: Vec::new(),
             announce_name: String::new(),
+            dlna_tv: String::new(),
+            dlna_tv_name: String::new(),
+            appletv_helper: Vec::new(),
             renderer_watch_url: None,
             renderer_name: default_renderer_name(),
             hls_cache_cap_mb: default_hls_cache_cap_mb(),

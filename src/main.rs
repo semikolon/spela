@@ -15,11 +15,13 @@ mod search;
 mod server;
 mod show_notes;
 mod state;
+mod streaming;
 mod subtitles;
 mod torrent;
 mod torrent_engine;
 mod torrent_stream;
 mod transcode;
+mod tv;
 mod uplink;
 
 use clap::{Parser, Subcommand};

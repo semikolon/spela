@@ -1,0 +1,202 @@
+//! A television on the home network as a play target, over DLNA/UPnP
+//! AVTransport. The TV fetches the file from spela itself and needs no app.
+//! Built against Samsung sets, which take an external `.srt` through the
+//! `CaptionInfoEx` element and the `CaptionInfo.sec` response header.
+
+use anyhow::{anyhow, Context, Result};
+use std::time::Duration;
+
+const AVT: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+pub const DLNA_FEATURES: &str =
+    "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+
+pub fn mime_for(name: &str) -> &'static str {
+    match name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        _ => "video/mp4",
+    }
+}
+
+/// An `.srt` as the TV reads it: UTF-8 with a byte order mark. Without the mark
+/// å, ä and ö come out wrong; files that are not UTF-8 are read as Latin-1.
+pub fn srt_for_tv(raw: &[u8]) -> Vec<u8> {
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+    let text = match std::str::from_utf8(raw) {
+        Ok(t) => t.to_string(),
+        Err(_) => raw.iter().map(|&b| b as char).collect(),
+    };
+    let mut out = b"\xef\xbb\xbf".to_vec();
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The text between `<tag>` and `</tag>`, or empty.
+pub fn field<'a>(xml: &'a str, tag: &str) -> &'a str {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    xml.split_once(&open)
+        .and_then(|(_, rest)| rest.split_once(&close))
+        .map(|(value, _)| value.trim())
+        .unwrap_or("")
+}
+
+/// The AVTransport control address listed in a renderer's description.
+pub fn control_url(description_url: &str, xml: &str) -> Result<String> {
+    let block = xml
+        .split("<service>")
+        .find(|b| b.contains(AVT))
+        .context("the device offers no AVTransport service")?;
+    let path = field(block, "controlURL");
+    if path.is_empty() {
+        return Err(anyhow!("the device's AVTransport has no control address"));
+    }
+    Ok(reqwest::Url::parse(description_url)?
+        .join(path)?
+        .to_string())
+}
+
+pub fn metadata(title: &str, video_url: &str, sub_url: Option<&str>, mime: &str) -> String {
+    let subs = sub_url
+        .map(|s| {
+            let s = escape(s);
+            format!(
+                "<res protocolInfo=\"http-get:*:text/srt:*\">{s}</res>\
+                 <sec:CaptionInfoEx sec:type=\"srt\">{s}</sec:CaptionInfoEx>\
+                 <sec:CaptionInfo sec:type=\"srt\">{s}</sec:CaptionInfo>"
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:sec=\"http://www.sec.co.kr/\">\
+         <item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>{}</dc:title>\
+         <upnp:class>object.item.videoItem</upnp:class>\
+         <res protocolInfo=\"http-get:*:{mime}:{DLNA_FEATURES}\">{}</res>{subs}</item></DIDL-Lite>",
+        escape(title),
+        escape(video_url)
+    )
+}
+
+async fn soap(client: &reqwest::Client, control: &str, action: &str, args: &str) -> Result<String> {
+    let body = format!(
+        "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>\
+         <u:{action} xmlns:u=\"{AVT}\"><InstanceID>0</InstanceID>{args}</u:{action}></s:Body></s:Envelope>"
+    );
+    let response = client
+        .post(control)
+        .header("Content-Type", "text/xml; charset=\"utf-8\"")
+        .header("SOAPACTION", format!("\"{AVT}#{action}\""))
+        .body(body)
+        .send()
+        .await
+        .with_context(|| format!("the TV did not answer {action}"))?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "the TV refused {action}: {status} {}",
+            field(&text, "errorDescription")
+        ));
+    }
+    Ok(text)
+}
+
+/// Start `video_url` on the renderer described at `description_url`.
+pub async fn play(
+    description_url: &str,
+    title: &str,
+    video_url: &str,
+    sub_url: Option<&str>,
+    mime: &str,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let xml = client
+        .get(description_url)
+        .send()
+        .await
+        .context("the TV does not answer; is it on?")?
+        .text()
+        .await?;
+    let control = control_url(description_url, &xml)?;
+    // A TV that is already playing refuses a new address until stopped.
+    let _ = soap(&client, &control, "Stop", "").await;
+    let args = format!(
+        "<CurrentURI>{}</CurrentURI><CurrentURIMetaData>{}</CurrentURIMetaData>",
+        escape(video_url),
+        escape(&metadata(title, video_url, sub_url, mime))
+    );
+    soap(&client, &control, "SetAVTransportURI", &args).await?;
+    soap(&client, &control, "Play", "<Speed>1</Speed>").await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn subtitles_reach_the_tv_as_utf8_with_a_mark() {
+        assert_eq!(srt_for_tv("å".as_bytes()), "\u{feff}å".as_bytes());
+        assert_eq!(srt_for_tv(&[0xE5]), "\u{feff}å".as_bytes());
+        assert_eq!(srt_for_tv("\u{feff}å".as_bytes()), "\u{feff}å".as_bytes());
+    }
+
+    #[tokio::test]
+    async fn play_sets_the_address_then_plays_it() {
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        let app = axum::Router::new()
+            .route(
+                "/dmr",
+                axum::routing::get(|| async {
+                    "<root><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1\
+                     </serviceType><controlURL>/avt</controlURL></service></root>"
+                }),
+            )
+            .route(
+                "/avt",
+                axum::routing::post(move |body: String| {
+                    log.lock().unwrap().push(body);
+                    async { "<ok/>" }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        play(
+            &format!("http://{address}/dmr"),
+            "A & B",
+            "http://x/film.mkv?a=1&b=2",
+            Some("http://x/s.srt"),
+            "video/x-matroska",
+        )
+        .await
+        .unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].contains("<u:Stop "));
+        assert!(seen[1].contains("<CurrentURI>http://x/film.mkv?a=1&amp;b=2</CurrentURI>"));
+        assert!(seen[1].contains("s.srt"));
+        assert!(seen[2].contains("<u:Play "));
+    }
+}

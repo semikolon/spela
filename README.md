@@ -20,6 +20,23 @@ No media library to maintain. No fifteen-app Docker stack. No Node subprocess.
 
 ![The home queue: what you are part-way through, what is new in shows you follow, and what airs next](docs/screenshots/home-queue.png)
 
+## Optional: a TV as play target, and what you stream on an Apple TV
+
+Both are off until set in `config.toml`.
+
+```toml
+# Put library films and search results on a DLNA TV (built against Samsung). No app on the TV.
+dlna_tv = "http://192.168.1.60:9197/dmr"
+dlna_tv_name = "Living room TV"
+
+# Keep a "Streaming" list of what is watched in other apps on an Apple TV.
+appletv_helper = ["python3", "/path/to/spela/helpers/appletv.py"]
+```
+
+- The TV fetches the file from `stream_host`, so that address must be reachable from it. The file is sent as it is, without transcoding: a format the TV cannot decode will not play.
+- The subtitle is the `.srt` beside the film, else an English one is fetched.
+- The Apple TV helper needs [pyatv](https://pyatv.dev) and one pairing (`atvremote wizard`). A programme is listed after five minutes of playing; the list is `streaming.json` in spela's state folder, and tapping an entry opens that app on the Apple TV.
+
 ## Why?
 
 Because "I want to watch a movie" shouldn't require Sonarr + Radarr + Prowlarr +

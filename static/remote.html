@@ -988,6 +988,7 @@ button:disabled{opacity:.45;cursor:default}
     <a href="#/home" data-v="home" data-ic="home" aria-label="Home"><span class="lbl">Home</span></a>
     <a href="#/search" data-v="search" data-ic="search" aria-label="Search"><span class="lbl">Search</span></a>
     <a href="#/library" data-v="library" data-ic="library" aria-label="Library"><span class="lbl">Library</span></a>
+    <a href="#/streaming" data-v="streaming" data-ic="tv" aria-label="Streaming" id="navStreaming" hidden><span class="lbl">Streaming</span></a>
     <a href="#/now" data-v="now" data-ic="tv" aria-label="Now playing"><span class="lbl">Now</span></a>
     <a href="#/towatch" data-v="towatch" data-ic="film" aria-label="To Watch"><span class="lbl">To Watch</span></a>
     <a href="#/rewatch" data-v="rewatch" data-ic="refresh" aria-label="Rewatch"><span class="lbl">Rewatch</span></a>
@@ -1030,6 +1031,7 @@ button:disabled{opacity:.45;cursor:default}
   </section>
 
   <section class="view" id="v-library"><div id="libraryOut"></div></section>
+  <section class="view" id="v-streaming"><div id="streamingOut"></div></section>
 
   <section class="view" id="v-towatch"><div id="towatchOut"></div></section>
   <section class="view" id="v-rewatch"><div id="rewatchOut"></div></section>
@@ -1716,13 +1718,14 @@ function route(){
   stopTrailers();
   consumeHandoffAction();
   const v=(location.hash.replace(/^#\//,"")||"home").split("?")[0];
-  const known=["home","search","library","now","towatch","rewatch"].includes(v)?v:"home";
+  const known=["home","search","library","streaming","now","towatch","rewatch"].includes(v)?v:"home";
   $$(".view").forEach(s=>s.classList.toggle("on",s.id==="v-"+known));
   document.body.classList.toggle("on-now", known==="now");
   $$("nav a").forEach(a=>a.classList.toggle("on",a.dataset.v===known));
   if(known==="home") loadHome();
   if(known==="now") renderNowFull();
   if(known==="library") renderLibrary();
+  if(known==="streaming") renderStreaming();
   if(known==="search"){
     // A query in the URL that the page has not run yet — a reload, a pasted link,
     // or the back button. Restore the box and run it.
@@ -3419,6 +3422,7 @@ async function playToTarget(spec, retry){
   const k=S.target.kind;
   if(k==="phone")   return doPhoneDirect(spec.body, spec.card||null, spec.vlcTitle||spec.label);
   if(k==="renderer") return doRendererPlay(spec.body, spec.card||null);
+  if(k==="tv")      return playOnTv(spec);
   if(k==="vlc"){
     if(spec.library)        return openLibraryInVlc(spec);
     if(spec.resultId!=null) return openInVlc(spec.resultId, spec.vlcTitle||spec.label, spec.poster);
@@ -3794,6 +3798,45 @@ function attachPhoneVideo(v,src){
   _hlsLoading.then(go);
 }
 
+/* ---------- A DLNA TV: the server hands it the file ---------- */
+async function playOnTv(spec){
+  const title=spec.vlcTitle||spec.label||spec.body.title||"";
+  let body={title:spec.body.title||title, file:spec.libraryFile||null};
+  if(!spec.library){
+    if(spec.resultId==null){ toast("Tap a source (or Play best) to put it on the TV"); return; }
+    toast("Preparing for the TV…");
+    const m3u=await fetch("/vlc/"+spec.resultId+"/open.m3u").then(r=>r.ok?r.text():"").catch(()=>"");
+    const url=(m3u.split("\n").find(l=>l.startsWith("http"))||"").trim();
+    if(!url){ toast("No stream for that source"); return; }
+    body={title, url};
+  }
+  toast("Sending to "+S.target.name+"…");
+  const r=await api("/tv/play",{method:"POST",body}).catch(()=>null);
+  toast(r&&r.ok ? "Playing on "+S.target.name+" — use the TV remote" : ((r&&r.error)||"spela unreachable"));
+}
+
+/* ---------- Streaming: what is watched in other apps on the Apple TV ---------- */
+async function renderStreaming(){
+  const out=$("#streamingOut"); if(!out) return;
+  const d=await api("/streaming").catch(()=>null);
+  if(!d){ out.innerHTML=`<div class="state">spela unreachable</div>`; return; }
+  if(!d.items.length){ out.innerHTML=`<div class="state">Nothing yet. What is watched on the Apple TV for five minutes shows up here.</div>`; return; }
+  out.innerHTML="";
+  d.items.forEach(i=>{
+    const ep=i.season?` S${i.season}E${i.episode||"?"}`:"";
+    const o=el("button",{className:"topt"});
+    o.innerHTML=`<span class="ic">${ic("tv")}</span><span><span class="nm">${esc(i.title+ep)}</span><br><span class="md">${esc(i.app_name||"")} · ${new Date(i.last_seen*1000).toLocaleDateString()}</span></span>`;
+    o.onclick=async()=>{ toast("Opening on the Apple TV…");
+      const r=await api("/streaming/open",{method:"POST",body:{title:i.title}}).catch(()=>null);
+      toast(r&&r.ok ? "Opened "+(i.app_name||"the app") : ((r&&r.error)||"spela unreachable")); };
+    const x=el("button",{className:"topt",textContent:"Remove "+i.title});
+    x.style.cssText="justify-content:center;opacity:.6;font-size:.8rem;margin-bottom:14px";
+    x.onclick=async()=>{ await api("/streaming/remove",{method:"POST",body:{title:i.title}}).catch(()=>null); renderStreaming(); };
+    out.append(o,x);
+  });
+}
+api("/streaming").then(d=>{ if(d&&d.enabled) $("#navStreaming").hidden=false; }).catch(()=>{});
+
 /* ---------- My Library (Phase 5 / US-3) ---------- */
 // Library play → the SAME shared dispatcher as doPlay (device-targeting parity).
 async function doPlayLibrary(entry,file){
@@ -3962,6 +4005,16 @@ function openSheet(){
         else if(moving) toast("Single stream — your next play moves it to "+d2.name); };
       list.appendChild(o);
     });
+    if(d&&d.tv){
+      const o=el("button",{className:"topt"});
+      o.innerHTML=`<span class="ic">${ic("tv")}</span><span><span class="nm">${esc(d.tv)}</span><br><span class="md">the TV plays the file itself</span></span>`;
+      if(S.target&&S.target.kind==="tv") o.classList.add("sel");
+      o.onclick=()=>{ const resume=S.pending; S.pending=null;
+        S.target={kind:"tv",name:d.tv};
+        sessionStorage.setItem(TKEY,JSON.stringify(S.target)); tgtLabel(); closeSheet();
+        if(resume) resume(); };
+      list.prepend(o);
+    }
     // "This phone" — in-browser HLS playback (Phase 6 / US-5).
     const ph=el("button",{className:"topt"});
     ph.innerHTML=`<span class="ic">${ic("phone")}</span><span><span class="nm">This device</span><br><span class="md">watch in-browser</span></span>`;

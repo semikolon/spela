@@ -29,6 +29,9 @@ use crate::torrent_stream;
 use crate::transcode;
 
 pub struct ServerState {
+    /// The file and subtitle the DLNA TV is being given (`/tv/film`, `/tv/subs.srt`).
+    pub tv_file: Mutex<Option<(PathBuf, Option<Vec<u8>>)>>,
+    pub streaming: Mutex<crate::streaming::Tracker>,
     pub config: Config,
     pub search_engine: SearchEngine,
     pub cast: Mutex<CastController>,
@@ -679,6 +682,8 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         starts: Mutex::new(HashMap::new()),
         sub_warmed: Mutex::new(HashSet::new()),
         sub_missing: Mutex::new(HashMap::new()),
+        tv_file: Mutex::new(None),
+        streaming: Mutex::new(Default::default()),
         media_probe: Mutex::new(HashMap::new()),
         serving_path: Mutex::new(None),
         live_position: Mutex::new(None),
@@ -688,6 +693,13 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         vlc_torrents: Mutex::new(Vec::new()),
         last_prune: Mutex::new(None),
     });
+    if !state.config.appletv_helper.is_empty() {
+        *lock_recover(&state.streaming) = crate::streaming::Tracker::load(&state.state_dir);
+        tokio::spawn(watch_apple_tv(
+            state.config.appletv_helper.clone(),
+            state.config.port,
+        ));
+    }
 
     // 2026-08-23: background cap-enforcement sweep. The per-play prune inside
     // `start_torrent_for_play` covers every download path, but a periodic
@@ -875,6 +887,12 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         .route("/next", post(handle_next))
         .route("/prev", post(handle_prev))
         .route("/targets", get(handle_targets))
+        .route("/tv/play", post(handle_tv_play))
+        .route("/tv/{name}", get(handle_tv_file))
+        .route("/streaming", get(handle_streaming))
+        .route("/streaming/report", post(handle_streaming_report))
+        .route("/streaming/open", post(handle_streaming_open))
+        .route("/streaming/remove", post(handle_streaming_remove))
         .route("/history", get(handle_history))
         .route("/recent", get(handle_recent))
         .route("/watched", get(handle_watched))
@@ -8243,6 +8261,11 @@ fn result_partial_pct(
 }
 
 async fn handle_targets(State(state): State<SharedState>) -> Json<Value> {
+    let tv = (!state.config.dlna_tv.is_empty()).then(|| {
+        Some(state.config.dlna_tv_name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "TV".into())
+    });
     let state_clone = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         let mut cast = lock_recover(&state_clone.cast);
@@ -8251,16 +8274,247 @@ async fn handle_targets(State(state): State<SharedState>) -> Json<Value> {
     .await;
     match result {
         Ok(Ok(devices)) => {
-            Json(json!({"targets": devices, "renderer": renderer_target(&state.config)}))
+            Json(json!({"targets": devices, "renderer": renderer_target(&state.config), "tv": tv}))
         }
         Ok(Err(e)) => Json(
-            json!({"error": e.to_string(), "targets": [], "renderer": renderer_target(&state.config)}),
+            json!({"error": e.to_string(), "targets": [], "renderer": renderer_target(&state.config), "tv": tv}),
         ),
         Err(e) => Json(
-            json!({"error": e.to_string(), "targets": [], "renderer": renderer_target(&state.config)}),
+            json!({"error": e.to_string(), "targets": [], "renderer": renderer_target(&state.config), "tv": tv}),
         ),
     }
 }
+
+/// `POST /tv/play`: put a library film (`title`, optional `file`) or one of
+/// spela's own stream addresses (`url`) on the DLNA TV.
+async fn handle_tv_play(State(state): State<SharedState>, Json(body): Json<Value>) -> Json<Value> {
+    match tv_play(&state, &body).await {
+        Ok(title) => Json(json!({"ok": true, "title": title})),
+        Err(e) => {
+            tracing::warn!("TV play failed: {e:#}");
+            Json(json!({"ok": false, "error": e.to_string()}))
+        }
+    }
+}
+
+async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
+    let text = |k: &str| {
+        body.get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    let tv = state.config.dlna_tv.clone();
+    anyhow::ensure!(!tv.is_empty(), "no TV is configured (dlna_tv)");
+    let base = format!("http://{}:{}", state.config.stream_host, state.config.port);
+    let title = text("title").unwrap_or("spela").to_string();
+
+    if let Some(url) = text("url") {
+        // Only spela's own streams: the TV is not to be sent anywhere else.
+        anyhow::ensure!(
+            url.starts_with(&format!("{base}/vlc/")),
+            "not one of spela's stream addresses"
+        );
+        let subs = url.replacen("/stream?", "/sub.srt?", 1);
+        let subs = (subs != url).then_some(subs);
+        crate::tv::play(&tv, &title, url, subs.as_deref(), "video/x-matroska").await?;
+        return Ok(title);
+    }
+
+    let wanted = text("file").or_else(|| text("title")).context_missing()?;
+    let mut roots = vec![resolve_media_dir(state)];
+    roots.extend(state.config.library_dirs());
+    let corrupt = AppState::load(&state.state_dir).corrupt_files;
+    let path = first_local_bypass_match(&roots, wanted, None, 0, &corrupt)
+        .ok_or_else(|| anyhow::anyhow!("that film is not on this computer's library"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let subs = tv_subtitle(state, &path, &name).await;
+    let sub_url = subs.is_some().then(|| format!("{base}/tv/subs.srt"));
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+    *lock_recover(&state.tv_file) = Some((path, subs));
+    crate::tv::play(
+        &tv,
+        &title,
+        &format!("{base}/tv/film.{ext}"),
+        sub_url.as_deref(),
+        crate::tv::mime_for(&name),
+    )
+    .await?;
+    Ok(title)
+}
+
+trait MissingTitle<T> {
+    fn context_missing(self) -> anyhow::Result<T>;
+}
+
+impl<T> MissingTitle<T> for Option<T> {
+    fn context_missing(self) -> anyhow::Result<T> {
+        self.ok_or_else(|| anyhow::anyhow!("title required"))
+    }
+}
+
+/// The subtitle beside the film, else one fetched for it.
+async fn tv_subtitle(state: &SharedState, film: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+    let media_dir = resolve_media_dir(state);
+    if let Some(found) = crate::subtitles::sidecar_subtitle(film, &media_dir) {
+        return std::fs::read(found).ok().map(|b| crate::tv::srt_for_tv(&b));
+    }
+    let (title, year) = crate::library_origin::parse_library_name(name);
+    let (show, season, episode) = crate::search::parse_episode_markers(name);
+    let title = if season.is_some() {
+        crate::search::clean_title_for_tmdb(&show)
+    } else {
+        title
+    };
+    let meta = state
+        .search_engine
+        .title_meta(&title, season.is_some(), false, None, None, year)
+        .await;
+    let imdb = meta.get("imdb_id").and_then(Value::as_str)?;
+    crate::subtitles::fetch_subtitles(
+        &reqwest::Client::new(),
+        imdb,
+        season,
+        episode,
+        "eng",
+        &media_dir,
+        Some(film),
+    )
+    .await
+    .ok()
+    .flatten()?;
+    std::fs::read(media_dir.join("subtitle_eng.srt"))
+        .ok()
+        .map(|b| crate::tv::srt_for_tv(&b))
+}
+
+/// `GET /tv/film.<ext>` and `/tv/subs.srt`: what the TV fetches.
+async fn handle_tv_file(
+    State(state): State<SharedState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let current = lock_recover(&state.tv_file).clone();
+    let Some((path, subs)) = current else {
+        return (axum::http::StatusCode::NOT_FOUND, "nothing to play").into_response();
+    };
+    if name == "subs.srt" {
+        return match subs {
+            Some(s) => (
+                [(axum::http::header::CONTENT_TYPE, "text/srt; charset=utf-8")],
+                s,
+            )
+                .into_response(),
+            None => (axum::http::StatusCode::NOT_FOUND, "no subtitle").into_response(),
+        };
+    }
+    let mime = crate::tv::mime_for(&name);
+    let mut response = serve_static_with_range(path, mime, &headers).await;
+    let out = response.headers_mut();
+    out.insert(
+        "transferMode.dlna.org",
+        "Streaming".parse().expect("static"),
+    );
+    out.insert(
+        "contentFeatures.dlna.org",
+        crate::tv::DLNA_FEATURES.parse().expect("static"),
+    );
+    if subs.is_some() {
+        let url = format!(
+            "http://{}:{}/tv/subs.srt",
+            state.config.stream_host, state.config.port
+        );
+        if let Ok(v) = url.parse() {
+            out.insert("CaptionInfo.sec", v);
+        }
+    }
+    response
+}
+
+async fn handle_streaming(State(state): State<SharedState>) -> Json<Value> {
+    let items = lock_recover(&state.streaming).items.clone();
+    Json(json!({"enabled": !state.config.appletv_helper.is_empty(), "items": items}))
+}
+
+/// The helper's report. Accepted from this computer only.
+async fn handle_streaming_report(
+    State(state): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Json(now): Json<crate::streaming::NowPlaying>,
+) -> Json<Value> {
+    if !state.config.appletv_helper.is_empty() && peer.ip().is_loopback() {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        lock_recover(&state.streaming).report(now, at, STREAMING_ADD_AFTER_SECS);
+    }
+    Json(json!({"ok": true}))
+}
+
+async fn handle_streaming_remove(
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("");
+    lock_recover(&state.streaming).remove(title);
+    Json(json!({"ok": true}))
+}
+
+/// Open the programme's app on the Apple TV.
+async fn handle_streaming_open(
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("");
+    let app = lock_recover(&state.streaming)
+        .find(title)
+        .map(|i| i.now.app.clone());
+    let (Some(app), Some((program, args))) = (
+        app.filter(|a| !a.is_empty()),
+        state.config.appletv_helper.split_first(),
+    ) else {
+        return Json(json!({"ok": false, "error": "nothing to open"}));
+    };
+    let run = tokio::process::Command::new(program)
+        .args(args)
+        .args(["open", "--app", &app])
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(std::time::Duration::from_secs(40), run).await {
+        Ok(Ok(out)) if out.status.success() => Json(json!({"ok": true})),
+        Ok(Ok(out)) => Json(json!({"ok": false, "error":
+            String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("helper failed")})),
+        _ => Json(json!({"ok": false, "error": "the Apple TV helper did not run"})),
+    }
+}
+
+/// Keep the Apple TV helper watching for as long as the server runs.
+async fn watch_apple_tv(command: Vec<String>, port: u16) {
+    let Some((program, args)) = command.split_first() else {
+        return;
+    };
+    loop {
+        let child = tokio::process::Command::new(program)
+            .args(args)
+            .args(["watch", "--server", &format!("http://127.0.0.1:{port}")])
+            .kill_on_drop(true)
+            .status();
+        match child.await {
+            Ok(status) => tracing::warn!("Apple TV helper ended: {status}"),
+            Err(e) => tracing::warn!("Apple TV helper did not start: {e}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
+const STREAMING_ADD_AFTER_SECS: u64 = 300;
 
 /// The renderer target the web remote may offer, or null when none is configured.
 fn renderer_target(config: &Config) -> Value {
