@@ -543,6 +543,22 @@ fn begin_warmup(
     }
 }
 
+/// Answer to `<name>.local` over multicast DNS, at `ip`. The daemon returned
+/// must be kept for as long as the name should resolve.
+fn announce_local_name(name: &str, ip: &str, port: u16) -> anyhow::Result<mdns_sd::ServiceDaemon> {
+    let daemon = mdns_sd::ServiceDaemon::new()?;
+    let service = mdns_sd::ServiceInfo::new(
+        "_http._tcp.local.",
+        name,
+        &format!("{name}.local."),
+        ip,
+        port,
+        None,
+    )?;
+    daemon.register(service)?;
+    Ok(daemon)
+}
+
 pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
     // Auto-detect a routable stream host fallback if not set in config.
     if config.stream_host.is_empty() {
@@ -635,6 +651,8 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         config.known_devices.clone(),
     ));
     let port = config.port;
+    let announce_name = config.announce_name.clone();
+    let (announce_ip, announce_port) = (config.stream_host.clone(), config.port);
     let host = config.host.clone();
     let host_allowlist = compute_host_allowlist(&config);
     tracing::info!(
@@ -1051,6 +1069,13 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
     // socket; in-flight HLS/byte-range clients just retry and reconnect (no
     // "connection refused"). Falls back to binding the addresses directly when NOT
     // under socket activation (CLI `spela server`, the test instance, non-systemd).
+    // Held until the server ends: dropping it would withdraw the name.
+    let _local_name = (!announce_name.is_empty())
+        .then(|| announce_local_name(&announce_name, &announce_ip, announce_port))
+        .and_then(|r| {
+            r.map_err(|e| tracing::warn!("Could not announce {announce_name}.local: {e}"))
+                .ok()
+        });
     let mut listeners: Vec<tokio::net::TcpListener> = Vec::new();
     let mut lf = listenfd::ListenFd::from_env();
     let mut idx = 0;
@@ -1229,6 +1254,12 @@ pub(crate) fn compute_host_allowlist(config: &Config) -> std::collections::HashS
     set.insert("127.0.0.1".into());
     if !config.stream_host.is_empty() {
         set.insert(config.stream_host.clone());
+    }
+    if !config.announce_name.is_empty() {
+        set.insert(format!(
+            "{}.local",
+            config.announce_name.to_ascii_lowercase()
+        ));
     }
     for h in &config.allowed_hosts {
         if !h.is_empty() {
@@ -16869,6 +16900,14 @@ mod tests {
         config.stream_host = "192.168.1.10".into();
         let allow = compute_host_allowlist(&config);
         assert!(allow.contains("192.168.1.10"));
+    }
+
+    #[test]
+    fn announced_local_name_is_an_allowed_host() {
+        let mut config = Config::default();
+        assert!(!compute_host_allowlist(&config).contains("spela.local"));
+        config.announce_name = "Spela".into();
+        assert!(compute_host_allowlist(&config).contains("spela.local"));
     }
 
     #[test]

@@ -107,6 +107,11 @@ pub struct Config {
     /// stripped from the incoming Host header before comparison.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
+    /// A name to answer to on the home network without any router setting:
+    /// `"spela"` makes phones and TVs find this server at `spela.local`.
+    /// Empty (the default) announces nothing.
+    #[serde(default)]
+    pub announce_name: String,
     /// URL of a renderer's `/watch` endpoint: a small computer beside a TV
     /// that fetches the stream from spela and decodes it itself (the kiosk
     /// daemon in the companion kiosk project is one). When set, the web remote
@@ -304,6 +309,7 @@ impl Default for Config {
             // for already-complete playlists, so the movie path is untouched.
             vod_manifest_padded: true,
             allowed_hosts: Vec::new(),
+            announce_name: String::new(),
             renderer_watch_url: None,
             renderer_name: default_renderer_name(),
             hls_cache_cap_mb: default_hls_cache_cap_mb(),
