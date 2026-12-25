@@ -11,7 +11,9 @@ Options --lib DIR (a folder holding pyatv) and --atv NAME come before the comman
 import argparse
 import asyncio
 import json
+import os
 import sys
+import threading
 import urllib.request
 
 
@@ -60,6 +62,9 @@ def post(server, body):
 
 async def watch(pyatv, args):
     atv, unreachable = None, 0
+    # spela holds our input open; its end means spela is gone, however it went.
+    # Left running, the helper keeps spela's log file open and blocks a restart.
+    threading.Thread(target=lambda: (sys.stdin.buffer.read(), os._exit(0)), daemon=True).start()
     while unreachable < 10:  # spela is gone: stop, it starts a new helper
         try:
             atv = atv or await connect(pyatv, args.atv)

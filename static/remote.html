@@ -3811,7 +3811,7 @@ async function playOnTv(spec){
   await sendToTv({title:spec.body.title||title, file:spec.libraryFile||null});
 }
 async function sendToTv(body){
-  toast("Sending to "+S.target.name+"…");
+  toast("Sending to "+S.target.name+"… a film with another language first takes a minute or more");
   const r=await api("/tv/play",{method:"POST",body}).catch(()=>null);
   toast(r&&r.ok ? "Playing on "+S.target.name+" — use the TV remote" : ((r&&r.error)||"spela unreachable"));
 }

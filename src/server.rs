@@ -8293,7 +8293,9 @@ async fn handle_targets(State(state): State<SharedState>) -> Json<Value> {
 /// `POST /tv/play`: put a library film (`title`, optional `file`) or one of
 /// spela's own stream addresses (`url`) on the DLNA TV.
 async fn handle_tv_play(State(state): State<SharedState>, Json(body): Json<Value>) -> Json<Value> {
-    match tv_play(&state, &body).await {
+    // Spawned: making a copy can outlast the phone's wait, and must finish.
+    let played = tokio::spawn(async move { tv_play(&state, &body).await }).await;
+    match played.unwrap_or_else(|e| Err(e.into())) {
         Ok(title) => Json(json!({"ok": true, "title": title})),
         Err(e) => {
             tracing::warn!("TV play failed: {e:#}");
@@ -8321,6 +8323,18 @@ async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
         );
         let subs = url.replacen("/stream?", "/sub.srt?", 1);
         let subs = (subs != url).then_some(subs);
+        let wanted = url
+            .split(['?', '&'])
+            .find_map(|p| p.strip_prefix("al="))
+            .unwrap_or("en,eng");
+        if let Some(copy) = crate::tv::copy_with_audio(url, wanted, &state.state_dir).await? {
+            let bytes = match &subs {
+                Some(s) => fetch_subtitle(s).await,
+                None => None,
+            };
+            tv_give(state, &tv, &title, &base, copy, bytes).await?;
+            return Ok(title);
+        }
         crate::tv::play(&tv, &title, url, subs.as_deref(), "video/x-matroska").await?;
         return Ok(title);
     }
@@ -8336,22 +8350,39 @@ async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let subs = tv_subtitle(state, &path, &name).await;
+    let source = path.to_string_lossy().to_string();
+    let path = crate::tv::copy_with_audio(&source, "en,eng", &state.state_dir)
+        .await?
+        .unwrap_or(path);
+    tv_give(state, &tv, &title, &base, path, subs).await?;
+    Ok(title)
+}
+
+async fn fetch_subtitle(url: &str) -> Option<Vec<u8>> {
+    let response = reqwest::get(url).await.ok()?.error_for_status().ok()?;
+    let bytes = response.bytes().await.ok()?;
+    Some(crate::tv::srt_for_tv(&bytes))
+}
+
+/// Hand the TV one file on this computer, served at `/tv/film.<ext>`.
+async fn tv_give(
+    state: &SharedState,
+    tv: &str,
+    title: &str,
+    base: &str,
+    path: PathBuf,
+    subs: Option<Vec<u8>>,
+) -> anyhow::Result<()> {
     let sub_url = subs.is_some().then(|| format!("{base}/tv/subs.srt"));
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("mp4")
         .to_ascii_lowercase();
+    let mime = crate::tv::mime_for(&path.to_string_lossy());
     *lock_recover(&state.tv_file) = Some((path, subs));
-    crate::tv::play(
-        &tv,
-        &title,
-        &format!("{base}/tv/film.{ext}"),
-        sub_url.as_deref(),
-        crate::tv::mime_for(&name),
-    )
-    .await?;
-    Ok(title)
+    let video = format!("{base}/tv/film.{ext}");
+    crate::tv::play(tv, title, &video, sub_url.as_deref(), mime).await
 }
 
 trait MissingTitle<T> {
@@ -8526,9 +8557,18 @@ async fn watch_apple_tv(command: Vec<String>, port: u16) {
         let child = tokio::process::Command::new(program)
             .args(args)
             .args(["watch", "--server", &format!("http://127.0.0.1:{port}")])
+            .stdin(std::process::Stdio::piped())
             .kill_on_drop(true)
-            .status();
-        match child.await {
+            .spawn();
+        let status = match child {
+            // The pipe stays open as long as spela runs; the helper exits when it closes.
+            Ok(mut child) => {
+                let _pipe = child.stdin.take();
+                child.wait().await
+            }
+            Err(e) => Err(e),
+        };
+        match status {
             Ok(status) => tracing::warn!("Apple TV helper ended: {status}"),
             Err(e) => tracing::warn!("Apple TV helper did not start: {e}"),
         }

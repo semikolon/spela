@@ -34,6 +34,7 @@ appletv_helper = ["python3", "/path/to/spela/helpers/appletv.py"]
 ```
 
 - The TV fetches the file from `stream_host`, so that address must be reachable from it. The file is sent as it is, without transcoding: a format the TV cannot decode will not play.
+- The TV plays the first sound track. When that is not the wanted language and the file has it, spela first writes a copy with only that track (about a minute for a film on disk).
 - The subtitle is the `.srt` beside the film, else an English one is fetched.
 - The Apple TV helper needs [pyatv](https://pyatv.dev) and one pairing (`atvremote wizard`). A programme is listed after five minutes of playing; the list is `streaming.json` in spela's state folder, and tapping an entry opens that app on the Apple TV.
 
