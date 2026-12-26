@@ -20,6 +20,10 @@ No media library to maintain. No fifteen-app Docker stack. No Node subprocess.
 
 ![The home queue: what you are part-way through, what is new in shows you follow, and what airs next](docs/screenshots/home-queue.png)
 
+## Optional: stop sharing finished downloads
+
+`stop_upload_when_done = true` pauses a torrent within a minute of it finishing. The default shares it until it has been watched. Pieces are still uploaded while it downloads.
+
 ## Optional: a TV as play target, and what you stream on an Apple TV
 
 Both are off until set in `config.toml`.

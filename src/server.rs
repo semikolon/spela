@@ -12170,8 +12170,10 @@ async fn stop_seeding_what_has_been_watched(state: &SharedState) {
         // It seeds to `book_seed_ratio` times its size first (the owner's ruling,
         // 2026-11-04: one to two times, so the swarm is not leeched from). How FAST it
         // seeds meanwhile is the uplink governor's call, which yields to other traffic.
+        let at_once = state.config.stop_upload_when_done;
         let is_book = crate::audiobook::name_of(&state.torrent_engine, id).is_some();
-        if is_book {
+        if at_once {
+        } else if is_book {
             let ratio = state.torrent_engine.upload_ratio(id).unwrap_or(0.0);
             if ratio < state.config.book_seed_ratio {
                 continue;
@@ -12185,7 +12187,9 @@ async fn stop_seeding_what_has_been_watched(state: &SharedState) {
                 continue;
             }
         }
-        let why = if is_book {
+        let why = if at_once {
+            "finished, and stop_upload_when_done is set"
+        } else if is_book {
             "audiobook seeded to its ratio"
         } else {
             "already watched"

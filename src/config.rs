@@ -123,6 +123,11 @@ pub struct Config {
     /// streamed on an Apple TV. Empty (the default): the feature is off.
     #[serde(default)]
     pub appletv_helper: Vec<String>,
+    /// Stop uploading a torrent within a minute of it finishing, instead of
+    /// sharing it until it has been watched. Uploading during the download goes
+    /// on. Default off.
+    #[serde(default)]
+    pub stop_upload_when_done: bool,
     /// URL of a renderer's `/watch` endpoint: a small computer beside a TV
     /// that fetches the stream from spela and decodes it itself (the kiosk
     /// daemon in the companion kiosk project is one). When set, the web remote
@@ -324,6 +329,7 @@ impl Default for Config {
             dlna_tv: String::new(),
             dlna_tv_name: String::new(),
             appletv_helper: Vec::new(),
+            stop_upload_when_done: false,
             renderer_watch_url: None,
             renderer_name: default_renderer_name(),
             hls_cache_cap_mb: default_hls_cache_cap_mb(),
