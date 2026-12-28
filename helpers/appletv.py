@@ -61,19 +61,23 @@ def post(server, body):
 
 
 async def watch(pyatv, args):
-    atv, unreachable = None, 0
+    unreachable = 0
     # spela holds our input open; its end means spela is gone, however it went.
     # Left running, the helper keeps spela's log file open and blocks a restart.
     threading.Thread(target=lambda: (sys.stdin.buffer.read(), os._exit(0)), daemon=True).start()
     while unreachable < 10:  # spela is gone: stop, it starts a new helper
+        # One connection per check: a kept one drops within seconds
+        # ("metadata is blocked"), losing about every other reading.
+        atv = None
         try:
-            atv = atv or await connect(pyatv, args.atv)
+            atv = await connect(pyatv, args.atv)
             report = await now_playing(atv, pyatv.const)
         except Exception as e:  # the Apple TV sleeps, restarts, moves
             print("apple tv:", e, file=sys.stderr, flush=True)
+            report = None
+        finally:
             if atv:
                 atv.close()
-            atv, report = None, None
         try:
             post(args.server, report or {"title": ""})
             unreachable = 0

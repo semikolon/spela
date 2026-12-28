@@ -31,6 +31,8 @@ use crate::transcode;
 pub struct ServerState {
     /// The file and subtitle the DLNA TV is being given (`/tv/film`, `/tv/subs.srt`).
     pub tv_file: Mutex<Option<(PathBuf, Option<Vec<u8>>)>>,
+    /// Which TV play is being followed; a newer one ends the older follower.
+    pub tv_play_number: std::sync::atomic::AtomicU64,
     pub streaming: Mutex<crate::streaming::Tracker>,
     pub config: Config,
     pub search_engine: SearchEngine,
@@ -683,6 +685,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         sub_warmed: Mutex::new(HashSet::new()),
         sub_missing: Mutex::new(HashMap::new()),
         tv_file: Mutex::new(None),
+        tv_play_number: Default::default(),
         streaming: Mutex::new(Default::default()),
         media_probe: Mutex::new(HashMap::new()),
         serving_path: Mutex::new(None),
@@ -2374,7 +2377,12 @@ async fn handle_search(
             }
             // Save results so `play <N>` can reference them
             AppState::save_last_search(&state.state_dir, &result);
-            Json(serde_json::to_value(result).unwrap_or(json!({"error": "serialize failed"})))
+            let mut body =
+                serde_json::to_value(result).unwrap_or(json!({"error": "serialize failed"}));
+            // Off the home network an unasked search means Saver; the page has
+            // to be able to show that instead of claiming Auto.
+            body["pref"] = json!(pref.wire());
+            Json(body)
         }
         Err(e) => {
             // 2026-05-25: clear last_search.json on search ERROR so a
@@ -8296,7 +8304,7 @@ async fn handle_tv_play(State(state): State<SharedState>, Json(body): Json<Value
     // Spawned: making a copy can outlast the phone's wait, and must finish.
     let played = tokio::spawn(async move { tv_play(&state, &body).await }).await;
     match played.unwrap_or_else(|e| Err(e.into())) {
-        Ok(title) => Json(json!({"ok": true, "title": title})),
+        Ok((title, from)) => Json(json!({"ok": true, "title": title, "resumed_from": from})),
         Err(e) => {
             tracing::warn!("TV play failed: {e:#}");
             Json(json!({"ok": false, "error": e.to_string()}))
@@ -8304,7 +8312,17 @@ async fn handle_tv_play(State(state): State<SharedState>, Json(body): Json<Value
     }
 }
 
-async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
+/// Where to pick a film up again: a little before where it was left, or the
+/// start when nothing worth keeping was seen.
+fn tv_resume_from(saved: f64) -> f64 {
+    if saved > 120.0 {
+        saved - 10.0
+    } else {
+        0.0
+    }
+}
+
+async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<(String, f64)> {
     let text = |k: &str| {
         body.get(k)
             .and_then(Value::as_str)
@@ -8314,6 +8332,15 @@ async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
     anyhow::ensure!(!tv.is_empty(), "no TV is configured (dlna_tv)");
     let base = format!("http://{}:{}", state.config.stream_host, state.config.port);
     let title = text("title").unwrap_or("spela").to_string();
+    // The name the place is kept under: the file for a library episode.
+    let kept_as = text("file").or_else(|| text("title")).map(str::to_string);
+    let restart = body.get("restart").and_then(Value::as_bool) == Some(true);
+    let saved = if restart {
+        0.0
+    } else {
+        AppState::load(&state.state_dir).get_position(None, kept_as.clone())
+    };
+    let wanted_from = tv_resume_from(saved);
 
     if let Some(url) = text("url") {
         // Only spela's own streams: the TV is not to be sent anywhere else.
@@ -8327,16 +8354,24 @@ async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
             .split(['?', '&'])
             .find_map(|p| p.strip_prefix("al="))
             .unwrap_or("en,eng");
-        if let Some(copy) = crate::tv::copy_with_audio(url, wanted, &state.state_dir).await? {
+        let from = if wanted_from > 0.0 {
+            crate::tv::keyframe_before(url, wanted_from).await?
+        } else {
+            0.0
+        };
+        if let Some(copy) = crate::tv::copy_for_tv(url, wanted, from, &state.state_dir).await? {
             let bytes = match &subs {
                 Some(s) => fetch_subtitle(s).await,
                 None => None,
             };
-            tv_give(state, &tv, &title, &base, copy, bytes).await?;
-            return Ok(title);
+            let bytes = subtitle_from(state, bytes, from);
+            let given = tv_give(state, &tv, &title, &base, copy, bytes).await?;
+            follow_tv(state, given, kept_as, from);
+            return Ok((title, from));
         }
         crate::tv::play(&tv, &title, url, subs.as_deref(), "video/x-matroska").await?;
-        return Ok(title);
+        follow_tv(state, url.to_string(), kept_as, 0.0);
+        return Ok((title, 0.0));
     }
 
     let wanted = text("file").or_else(|| text("title")).context_missing()?;
@@ -8351,11 +8386,75 @@ async fn tv_play(state: &SharedState, body: &Value) -> anyhow::Result<String> {
         .unwrap_or_default();
     let subs = tv_subtitle(state, &path, &name).await;
     let source = path.to_string_lossy().to_string();
-    let path = crate::tv::copy_with_audio(&source, "en,eng", &state.state_dir)
+    let from = if wanted_from > 0.0 {
+        crate::tv::keyframe_before(&source, wanted_from).await?
+    } else {
+        0.0
+    };
+    let path = crate::tv::copy_for_tv(&source, "en,eng", from, &state.state_dir)
         .await?
         .unwrap_or(path);
-    tv_give(state, &tv, &title, &base, path, subs).await?;
-    Ok(title)
+    let subs = subtitle_from(state, subs, from);
+    let given = tv_give(state, &tv, &title, &base, path, subs).await?;
+    follow_tv(state, given, kept_as, from);
+    Ok((title, from))
+}
+
+/// The subtitle moved `from` seconds earlier, to match a copy that starts there.
+fn subtitle_from(state: &SharedState, subs: Option<Vec<u8>>, from: f64) -> Option<Vec<u8>> {
+    if from <= 0.0 {
+        return subs;
+    }
+    let whole = state.state_dir.join("tv-subs-whole.srt");
+    let cut = state.state_dir.join("tv-subs-cut.srt");
+    let raw = subs?;
+    let text = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw);
+    std::fs::write(&whole, text).ok()?;
+    crate::transcode::shift_srt(&whole, &cut, from).ok()?;
+    std::fs::read(cut).ok().map(|b| crate::tv::srt_for_tv(&b))
+}
+
+/// Keep the film's place while the TV plays it. The TV only answers when asked,
+/// so ask until it has moved on to something else or gone quiet.
+fn follow_tv(state: &SharedState, given: String, kept_as: Option<String>, from: f64) {
+    let Some(kept_as) = kept_as else { return };
+    let number = state
+        .tv_play_number
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut elsewhere = 0;
+        // Six quiet minutes end it; a pause keeps the same address and position.
+        while elsewhere < 24 {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            if state
+                .tv_play_number
+                .load(std::sync::atomic::Ordering::SeqCst)
+                != number
+            {
+                return;
+            }
+            match crate::tv::position(&state.config.dlna_tv).await {
+                Ok((uri, at, length)) if uri.replace("&amp;", "&") == given => {
+                    elsewhere = 0;
+                    if at > 0.0 {
+                        let mut kept = AppState::load(&state.state_dir);
+                        kept.save_position_smart(
+                            None,
+                            Some(kept_as.clone()),
+                            from + at,
+                            length.map(|l| from + l),
+                        );
+                        if let Err(e) = kept.save(&state.state_dir) {
+                            tracing::warn!("could not keep the TV's place: {e:#}");
+                        }
+                    }
+                }
+                _ => elsewhere += 1,
+            }
+        }
+    });
 }
 
 async fn fetch_subtitle(url: &str) -> Option<Vec<u8>> {
@@ -8372,7 +8471,7 @@ async fn tv_give(
     base: &str,
     path: PathBuf,
     subs: Option<Vec<u8>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let sub_url = subs.is_some().then(|| format!("{base}/tv/subs.srt"));
     let ext = path
         .extension()
@@ -8382,7 +8481,8 @@ async fn tv_give(
     let mime = crate::tv::mime_for(&path.to_string_lossy());
     *lock_recover(&state.tv_file) = Some((path, subs));
     let video = format!("{base}/tv/film.{ext}");
-    crate::tv::play(tv, title, &video, sub_url.as_deref(), mime).await
+    crate::tv::play(tv, title, &video, sub_url.as_deref(), mime).await?;
+    Ok(video)
 }
 
 trait MissingTitle<T> {

@@ -87,6 +87,49 @@ fn fs_free_mb(path: &Path) -> Option<u64> {
     crate::platform::free_mb(path)
 }
 
+/// When anything in `path` was last written. A folder's own time only moves
+/// when a name in it is added or removed, so a download still arriving, or one
+/// that finished hours after it began, looked a day older than it was.
+fn last_written(path: &Path) -> Option<SystemTime> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let own = meta.modified().ok()?;
+    if !meta.is_dir() {
+        return Some(own);
+    }
+    std::fs::read_dir(path)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| last_written(&entry.path()))
+        .try_fold(own, |newest, t| Some(newest.max(t)))
+}
+
+/// Length and bytes on disk of the biggest file in `path`.
+fn biggest_file(path: &Path) -> (u64, u64) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return (0, 0);
+    };
+    if meta.is_file() {
+        return (meta.len(), crate::platform::allocated_bytes(path, &meta));
+    }
+    if !meta.is_dir() {
+        return (0, 0);
+    }
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| biggest_file(&entry.path()))
+        .max_by_key(|(len, _)| *len)
+        .unwrap_or((0, 0))
+}
+
+/// Is the film in this folder all there? `.spela_done` is only written for a
+/// cast, so a finished download played any other way has to be measured.
+fn holds_a_whole_film(path: &Path) -> bool {
+    let (len, on_disk) = biggest_file(path);
+    len > 0 && on_disk >= len
+}
+
 /// Smart Disk Hygiene: age-based prune of media_dir entries, as a PLAN.
 ///
 /// 2026-11-22: this used to delete as it walked. Deleting a file librqbit still holds
@@ -142,13 +185,8 @@ pub fn plan_age_prune(media_dir: &Path, active_title: &str) -> Vec<Eviction> {
                 continue;
             }
         }
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        let modified = match meta.modified() {
-            Ok(m) => m,
-            Err(_) => continue,
+        let Some(modified) = last_written(&path) else {
+            continue;
         };
         let age = match now.duration_since(modified) {
             Ok(a) => a,
@@ -156,7 +194,8 @@ pub fn plan_age_prune(media_dir: &Path, active_title: &str) -> Vec<Eviction> {
         };
 
         let is_dir = path.is_dir();
-        let is_completed_dir = is_dir && path.join(".spela_done").exists();
+        let is_completed_dir =
+            is_dir && (path.join(".spela_done").exists() || holds_a_whole_film(&path));
         // Top-level files are treated as completed (no per-file done marker
         // is ever written — the torrent's output on a single-file release
         // IS the bypass cache), so they get the same 7-day grace as
@@ -267,7 +306,7 @@ pub fn plan_cap_prune(media_dir: &Path, active_title: &str, target_mb: u64) -> V
                     }
                 }
             }
-            let modified = entry.metadata().ok()?.modified().ok()?;
+            let modified = last_written(&path)?;
             Some((modified, path))
         })
         .collect();
@@ -397,9 +436,7 @@ pub fn plan_free_space_eviction(
             if entry.file_type().ok()?.is_symlink() {
                 return None;
             }
-            let age = now
-                .duration_since(entry.metadata().ok()?.modified().ok()?)
-                .ok()?;
+            let age = now.duration_since(last_written(&path)?).ok()?;
             if age < min_age {
                 return None;
             }
@@ -1015,5 +1052,41 @@ mod runway_tests {
         let p = std::path::Path::new("/nonexistent");
         assert_eq!(runway_secs(p, 0, 0, 10.0), None);
         assert_eq!(runway_secs(p, 0, 100, 0.0), None);
+    }
+
+    #[test]
+    fn a_download_is_judged_by_its_files_not_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let ago = |hours: u64| {
+            filetime::FileTime::from_system_time(
+                SystemTime::now() - Duration::from_secs(hours * 3600),
+            )
+        };
+        // Still arriving: an old folder with a file written just now.
+        let arriving = dir.path().join("Arriving");
+        std::fs::create_dir(&arriving).unwrap();
+        let f = std::fs::File::create(arriving.join("a.mkv")).unwrap();
+        f.set_len(64 * 1024 * 1024).unwrap();
+        filetime::set_file_mtime(&arriving, ago(48)).unwrap();
+        // Finished two days ago, never cast, so no marker: seven days, not one.
+        let finished = dir.path().join("Finished");
+        std::fs::create_dir(&finished).unwrap();
+        std::fs::write(finished.join("b.mkv"), vec![7u8; 1 << 20]).unwrap();
+        filetime::set_file_mtime(finished.join("b.mkv"), ago(48)).unwrap();
+        filetime::set_file_mtime(&finished, ago(48)).unwrap();
+        // Abandoned half way two days ago.
+        let abandoned = dir.path().join("Abandoned");
+        std::fs::create_dir(&abandoned).unwrap();
+        let f = std::fs::File::create(abandoned.join("c.mkv")).unwrap();
+        f.set_len(64 * 1024 * 1024).unwrap();
+        drop(f);
+        filetime::set_file_mtime(abandoned.join("c.mkv"), ago(48)).unwrap();
+        filetime::set_file_mtime(&abandoned, ago(48)).unwrap();
+
+        let planned: Vec<_> = plan_age_prune(dir.path(), "")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(planned, vec![abandoned]);
     }
 }

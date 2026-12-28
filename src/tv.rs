@@ -128,10 +128,64 @@ pub fn audio_to_keep(languages: &[String], wanted: &str) -> Option<usize> {
     }
 }
 
+/// `H:MM:SS` as the TV reports it, in seconds.
+pub fn clock_secs(text: &str) -> Option<f64> {
+    let mut parts = text.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+/// What the TV is on: the address it was given, how far into it, and its length.
+pub async fn position(description_url: &str) -> Result<(String, f64, Option<f64>)> {
+    let (client, control) = connect(description_url).await?;
+    let xml = soap(&client, &control, "GetPositionInfo", "").await?;
+    Ok((
+        field(&xml, "TrackURI").to_string(),
+        clock_secs(field(&xml, "RelTime")).unwrap_or(0.0),
+        clock_secs(field(&xml, "TrackDuration")).filter(|d| *d > 0.0),
+    ))
+}
+
+/// The last keyframe at or before `at`: a copy without re-encoding can only
+/// start on one, and the subtitles have to be moved by exactly that much.
+pub async fn keyframe_before(source: &str, at: f64) -> Result<f64> {
+    let probe = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-skip_frame",
+            "nokey",
+        ])
+        .args(["-read_intervals", &format!("{}%{at}", (at - 60.0).max(0.0))])
+        .args(["-show_entries", "frame=pts_time", "-of", "csv=p=0", source])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("ffprobe did not run")?;
+    Ok(last_at_or_before(&String::from_utf8_lossy(&probe.stdout), at).unwrap_or(at))
+}
+
+fn last_at_or_before(lines: &str, at: f64) -> Option<f64> {
+    lines
+        .lines()
+        .filter_map(|l| l.split(',').next()?.trim().parse::<f64>().ok())
+        .filter(|t| *t <= at)
+        .fold(None, |best, t| Some(best.map_or(t, |b: f64| b.max(t))))
+}
+
 /// When `source` needs it, write a copy into `dir` holding only the wanted
-/// sound (no re-encoding) and return its path. A source still downloading makes
-/// this take as long as the download.
-pub async fn copy_with_audio(source: &str, wanted: &str, dir: &Path) -> Result<Option<PathBuf>> {
+/// sound, and/or starting `from` seconds in (no re-encoding), and return its
+/// path. A source still downloading makes this take as long as the download.
+pub async fn copy_for_tv(
+    source: &str,
+    wanted: &str,
+    from: f64,
+    dir: &Path,
+) -> Result<Option<PathBuf>> {
     let probe = tokio::process::Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "a", "-show_entries"])
         .args([
@@ -148,8 +202,10 @@ pub async fn copy_with_audio(source: &str, wanted: &str, dir: &Path) -> Result<O
         .lines()
         .map(|l| l.split(',').nth(1).unwrap_or("").trim().to_string())
         .collect();
-    let Some(track) = audio_to_keep(&languages, wanted) else {
-        return Ok(None);
+    let track = match audio_to_keep(&languages, wanted) {
+        Some(track) => track,
+        None if from > 0.0 => 0,
+        None => return Ok(None),
     };
     // Earlier copies go; one the TV is still reading stays until next time.
     for entry in std::fs::read_dir(dir)?.flatten() {
@@ -159,8 +215,11 @@ pub async fn copy_with_audio(source: &str, wanted: &str, dir: &Path) -> Result<O
     }
     let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
     let copy = dir.join(format!("tv-copy-{stamp}.mkv"));
+    // ffmpeg starts on the keyframe BEFORE the time asked for when asked for a
+    // keyframe's own time (the frames are stored out of order), so ask past it.
     let status = tokio::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map"])
+        .args(["-v", "error", "-y", "-ss", &format!("{:.3}", from + 0.5)])
+        .args(["-i", source, "-map", "0:v:0", "-map"])
         .arg(format!("0:a:{track}"))
         .args(["-c", "copy", "-map_metadata", "-1"])
         .arg(&copy)
@@ -168,10 +227,7 @@ pub async fn copy_with_audio(source: &str, wanted: &str, dir: &Path) -> Result<O
         .status()
         .await
         .context("ffmpeg did not run")?;
-    anyhow::ensure!(
-        status.success(),
-        "could not make a copy with the right sound"
-    );
+    anyhow::ensure!(status.success(), "could not make the copy for the TV");
     Ok(Some(copy))
 }
 
@@ -233,6 +289,17 @@ mod tests {
         assert_eq!(srt_for_tv("å".as_bytes()), "\u{feff}å".as_bytes());
         assert_eq!(srt_for_tv(&[0xE5]), "\u{feff}å".as_bytes());
         assert_eq!(srt_for_tv("\u{feff}å".as_bytes()), "\u{feff}å".as_bytes());
+    }
+
+    #[test]
+    fn the_tv_clock_and_the_keyframe_to_start_on() {
+        assert_eq!(clock_secs("1:10:40"), Some(4240.0));
+        assert_eq!(clock_secs("NOT_IMPLEMENTED"), None);
+        assert_eq!(
+            last_at_or_before("4221.5\n4231.5,\n4241.5\n", 4235.0),
+            Some(4231.5)
+        );
+        assert_eq!(last_at_or_before("", 10.0), None);
     }
 
     #[test]

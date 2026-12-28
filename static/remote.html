@@ -1206,7 +1206,7 @@ const S={
   // answers a question about THIS sitting — which screen, which connection —
   // rather than a standing preference. Off-LAN the SERVER defaults to saver when
   // nothing is asked, so leaving this on auto is not the same as asking for auto.
-  pref:sessionStorage.getItem(PKEY)||"auto",
+  pref:sessionStorage.getItem(PKEY)||"",
   search:{q:"",abort:null,data:null},
   library:{data:null,loading:false},
   now:{data:null,posAbs:0,dur:0,frontier:0,endlist:false,playing:false,lastSync:0,
@@ -2499,8 +2499,9 @@ $("#qualSeg")?.addEventListener("click", e=>{
   setPref(b.dataset.p);
 });
 
-function syncPrefButtons(){
-  $$(".qopt").forEach(b=>b.classList.toggle("on", b.dataset.p===S.pref));
+function syncPrefButtons(used){
+  const shown=used||S.pref||"auto";
+  $$(".qopt").forEach(b=>b.classList.toggle("on", b.dataset.p===shown));
 }
 function setPref(p){
   S.pref=p; sessionStorage.setItem(PKEY,p);
@@ -3186,12 +3187,14 @@ async function runSearch(q){
   // Pass the selected target so the server ranks for it: native-HEVC targets
   // (vlc/phone) rank by seeds; NVENC targets (chromecast/renderer) prefer H.264.
   if(S.target&&S.target.kind) qs+="&target="+encodeURIComponent(S.target.kind);
-  if(S.pref&&S.pref!=="auto") qs+="&pref="+encodeURIComponent(S.pref);
+  if(S.pref) qs+="&pref="+encodeURIComponent(S.pref);
   let d;
   try{ d=await api("/search?"+qs,{signal:ac.signal}); }
   catch(e){ if(e.name==="AbortError")return;
     out.innerHTML=`<div class="state"><div class="big">spela unreachable</div>Check the connection and retry.</div>`; return; }
   S.search.data=d;
+  // Light the preference the server actually used (away from home, unasked, it is Saver).
+  syncPrefButtons(d.pref);
   // The request itself failed while the server is up (see `api`): that is not "no match".
   if(d.failed){ out.innerHTML=`<div class="state"><div class="big">Search failed</div>${esc(d.error)}<div style="margin-top:.6rem;font-size:.82rem">Try again in a moment.</div></div>`; return; }
   if(d.error){ out.innerHTML=`<div class="state"><div class="big">No match</div>${esc(d.error)}<div style="margin-top:.6rem;font-size:.82rem">Try the Movies / TV toggle above.</div></div>`; return; }
@@ -3626,7 +3629,7 @@ async function fastPlay(query, isTV, poster){
   // HEVC -- 3.3x the peers and 1.7x fewer bytes to move. S.target is guaranteed set
   // by the guard above, so there is nothing to fall back to.
   const tq = (S.target && S.target.kind) ? "&target="+encodeURIComponent(S.target.kind) : "";
-  const fq = (S.pref&&S.pref!=="auto") ? "&pref="+encodeURIComponent(S.pref) : "";
+  const fq = S.pref ? "&pref="+encodeURIComponent(S.pref) : "";
   let d; try{ d=await api("/search?q="+encodeURIComponent(query)+(isTV?"&tv=1":"&movie=1")+tq+fq); }
   catch{ showPlayError(query,poster,"spela unreachable",()=>fastPlay(query,isTV,poster)); return; }
   S.search.data=d;
@@ -3813,7 +3816,9 @@ async function playOnTv(spec){
 async function sendToTv(body){
   toast("Sending to "+S.target.name+"… a film with another language first takes a minute or more");
   const r=await api("/tv/play",{method:"POST",body}).catch(()=>null);
-  toast(r&&r.ok ? "Playing on "+S.target.name+" — use the TV remote" : ((r&&r.error)||"spela unreachable"));
+  const at=r&&r.ok&&r.resumed_from;
+  if(at) toastAction("Resumed at "+fmt(at)+" on "+S.target.name, "From start", ()=>sendToTv({...body, restart:true}));
+  else toast(r&&r.ok ? "Playing on "+S.target.name+" — use the TV remote" : ((r&&r.error)||"spela unreachable"));
 }
 
 /* ---------- Pause and stop for the TV, whatever its own remote allows ---------- */

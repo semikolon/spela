@@ -2209,6 +2209,15 @@ impl QualityPref {
             _ => Self::Auto,
         }
     }
+    /// The word the web page uses for this preference.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ForceUhd => "uhd",
+            Self::CapHd => "hd",
+            Self::Saver => "saver",
+        }
+    }
     pub fn is_saver(self) -> bool {
         self == Self::Saver
     }
