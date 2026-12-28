@@ -65,6 +65,8 @@ assistant should be able to play something when you ask nicely.
   a disc remux three times its size; 4K asks for the fattest 4K outright. Saver caps at
   1080p **and** takes the smallest encode, which is roughly 12 GB against 1 GB for the
   same episode; it is the default off-LAN, where bandwidth is likely to cost money.
+- **Away from home it measures the link.** A computer times one download and gets what the link
+  carries; a phone, or a computer whose link is slow, gets the small file.
 - **Subtitles that are actually in sync.** An embedded track in your language is used
   first, because it is synced by construction. Otherwise OpenSubtitles, aligned to the
   release with [alass](https://github.com/kaegi/alass) against the densest embedded
