@@ -33,6 +33,8 @@ pub struct ServerState {
     pub tv_file: Mutex<Option<(PathBuf, Option<Vec<u8>>)>>,
     /// Which TV play is being followed; a newer one ends the older follower.
     pub tv_play_number: std::sync::atomic::AtomicU64,
+    /// Clients that have said their connection costs money (`/link`), and when.
+    pub metered: Mutex<std::collections::HashMap<std::net::IpAddr, Instant>>,
     pub streaming: Mutex<crate::streaming::Tracker>,
     pub config: Config,
     pub search_engine: SearchEngine,
@@ -687,6 +689,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         tv_file: Mutex::new(None),
         tv_play_number: Default::default(),
         streaming: Mutex::new(Default::default()),
+        metered: Mutex::new(Default::default()),
         media_probe: Mutex::new(HashMap::new()),
         serving_path: Mutex::new(None),
         live_position: Mutex::new(None),
@@ -877,6 +880,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/search", get(handle_search))
         .route("/speedtest", get(handle_speedtest))
+        .route("/link", post(handle_link))
         .route("/play", post(handle_play))
         .route("/play/start", post(handle_play_start))
         .route("/play/jobs/{id}", get(handle_play_job))
@@ -2273,13 +2277,53 @@ const LINK_SHARE: f64 = 0.7;
 const MIN_LINK_MBPS: f64 = 8.0;
 const SPEEDTEST_BYTES: usize = 6_000_000;
 
+/// A report older than this is forgotten: the machine may have changed networks
+/// or gone to sleep without saying so.
+const METERED_TTL: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Has this address lately said that it is on a connection that costs money?
+fn is_metered(state: &ServerState, client: std::net::IpAddr) -> bool {
+    state
+        .metered
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&client)
+        .is_some_and(|at| at.elapsed() < METERED_TTL)
+}
+
+#[derive(serde::Deserialize)]
+struct LinkReport {
+    metered: bool,
+}
+
+/// A program on the viewing computer knows what the browser cannot: that the
+/// network under it is a phone's hotspot.
+async fn handle_link(
+    State(state): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(report): Json<LinkReport>,
+) -> Json<Value> {
+    let client = effective_client_ip(peer.ip(), last_forwarded_for(&headers));
+    let mut metered = state.metered.lock().unwrap_or_else(|e| e.into_inner());
+    metered.retain(|_, at| at.elapsed() < METERED_TTL);
+    if report.metered {
+        metered.insert(client, Instant::now());
+    } else {
+        metered.remove(&client);
+    }
+    Json(json!({"ok": true}))
+}
+
 /// Bytes to time a download against. Nothing for a client on the home network,
 /// whose link needs no measuring.
 async fn handle_speedtest(
+    State(state): State<SharedState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    if !client_is_off_lan(effective_client_ip(peer.ip(), last_forwarded_for(&headers))) {
+    let client = effective_client_ip(peer.ip(), last_forwarded_for(&headers));
+    if !client_is_off_lan(client) || is_metered(&state, client) {
         return StatusCode::NO_CONTENT.into_response();
     }
     // Noise, so that nothing on the way can compress it and flatter the link.
@@ -2304,7 +2348,8 @@ async fn handle_search(
     // Where is this client, and might it be paying by the megabyte? See
     // `client_is_off_lan` for why the source address beats anything the browser
     // can tell us, and for the imprecision that is deliberately accepted.
-    let off_lan = client_is_off_lan(effective_client_ip(peer.ip(), last_forwarded_for(&headers)));
+    let client = effective_client_ip(peer.ip(), last_forwarded_for(&headers));
+    let off_lan = client_is_off_lan(client);
     let q = match params.q {
         Some(q) if !q.is_empty() => q,
         _ => return Json(json!({"error": "Missing q parameter"})),
@@ -2347,6 +2392,7 @@ async fn handle_search(
                 .mbps
                 .filter(|m| {
                     off_lan
+                        && !is_metered(&state, client)
                         && asked.is_none()
                         && to_this_device
                         && m.is_finite()
