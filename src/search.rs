@@ -2161,6 +2161,19 @@ pub fn truncate_ranked(results: &mut Vec<TorrentResult>) {
     results.truncate(MAX_RESULTS);
 }
 
+/// Put the releases too heavy for the viewer's link after all the others, each
+/// half keeping the order the ranking gave it. A release of unknown size stays
+/// where it is.
+pub fn demote_heavier_than(results: &mut [TorrentResult], max_mbps: f64, runtime_min: u32) {
+    let max_bytes = max_mbps * 1e6 / 8.0 * f64::from(runtime_min) * 60.0;
+    results.sort_by_key(|r| {
+        crate::server::parse_size_to_bytes(&r.size).is_some_and(|b| b as f64 > max_bytes)
+    });
+    for (i, r) in results.iter_mut().enumerate() {
+        r.id = i + 1;
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))] // test entry point; production ranks via rank_results_mut_prefer
 pub fn rank_results_mut(results: &mut [TorrentResult]) {
     // Default preserves the historical behaviour (Chromecast/NVENC needs H.264).
@@ -9699,5 +9712,26 @@ mod media_kind_tests {
     #[test]
     fn falsy_tv_does_not_force_anything() {
         assert_eq!(parse_media_kind(None, Some("0")), MediaKind::Auto);
+    }
+
+    #[test]
+    fn a_release_too_heavy_for_the_link_goes_after_the_rest() {
+        let mut list: Vec<crate::search::TorrentResult> =
+            ["27.4 GB", "7.01 GB", "23.62 GB", "4.7 GB"]
+                .iter()
+                .enumerate()
+                .map(|(i, size)| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": i + 1, "title": "x", "size": size, "seeds": 1, "quality": "x",
+                        "source": "x", "info_hash": "a", "magnet": "magnet:?x"
+                    }))
+                    .unwrap()
+                })
+                .collect();
+        // 57 minutes at 20 Mbps is 8.55 GB.
+        crate::search::demote_heavier_than(&mut list, 20.0, 57);
+        let sizes: Vec<&str> = list.iter().map(|r| r.size.as_str()).collect();
+        assert_eq!(sizes, ["7.01 GB", "4.7 GB", "27.4 GB", "23.62 GB"]);
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
     }
 }

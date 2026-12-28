@@ -876,6 +876,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/search", get(handle_search))
+        .route("/speedtest", get(handle_speedtest))
         .route("/play", post(handle_play))
         .route("/play/start", post(handle_play_start))
         .route("/play/jobs/{id}", get(handle_play_job))
@@ -2198,6 +2199,9 @@ struct SearchParams {
     /// control in the remote. Absent means Auto, EXCEPT off-LAN where it means
     /// Saver. Supersedes `frugal=1`, which is still accepted.
     pref: Option<String>,
+    /// The download speed the page measured from here (`/speedtest`), sent by a
+    /// computer away from home so that unasked does not have to mean Saver.
+    mbps: Option<f64>,
     /// `frugal=1` — bandwidth costs money right now (a phone on mobile data, a
     /// laptop on a hotspot). Caps at 1080p and picks the SMALLEST encode rather
     /// than the largest, taking an episode from roughly 12 GB to roughly 1 GB.
@@ -2262,6 +2266,35 @@ struct CastInfoRequest {
 
 // --- Handlers ---
 
+/// The share of a measured link a stream may need: the rest absorbs the dips of
+/// a mobile uplink and a VPN.
+const LINK_SHARE: f64 = 0.7;
+/// Below this a measured link is treated as not worth it: Saver.
+const MIN_LINK_MBPS: f64 = 8.0;
+const SPEEDTEST_BYTES: usize = 6_000_000;
+
+/// Bytes to time a download against. Nothing for a client on the home network,
+/// whose link needs no measuring.
+async fn handle_speedtest(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    if !client_is_off_lan(effective_client_ip(peer.ip(), last_forwarded_for(&headers))) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    // Noise, so that nothing on the way can compress it and flatter the link.
+    let mut x = 0x2545_f491_4f6c_dd1d_u64;
+    let body: Vec<u8> = (0..SPEEDTEST_BYTES)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
 async fn handle_search(
     State(state): State<SharedState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -2302,9 +2335,27 @@ async fn handle_search(
                     "auto"
                 }
             }));
+            // A computer that measured its link may have what the link carries.
+            // Only where the picture comes to that device, and only when the
+            // runtime is known, since a size says nothing about speed without it.
+            let runtime = result.show.as_ref().and_then(|sh| sh.runtime_min);
+            let to_this_device = params
+                .target
+                .as_deref()
+                .is_some_and(|t| matches!(t, "vlc" | "phone"));
+            let link = params
+                .mbps
+                .filter(|m| {
+                    off_lan
+                        && asked.is_none()
+                        && to_this_device
+                        && m.is_finite()
+                        && *m >= MIN_LINK_MBPS
+                })
+                .zip(runtime);
             let pref = match asked {
                 Some(a) => crate::search::QualityPref::from_param(Some(a)),
-                None if off_lan => crate::search::QualityPref::Saver,
+                None if off_lan && link.is_none() => crate::search::QualityPref::Saver,
                 None => crate::search::QualityPref::Auto,
             };
             // Releases whose served bytes once read as Dolby Vision profile 5 are
@@ -2362,6 +2413,9 @@ async fn handle_search(
                         runtime_min,
                     },
                 );
+            }
+            if let Some((mbps, runtime)) = link {
+                crate::search::demote_heavier_than(&mut result.results, mbps * LINK_SHARE, runtime);
             }
             // The cut comes last, after every ranking above has had the whole
             // list to choose from (see `truncate_ranked`).

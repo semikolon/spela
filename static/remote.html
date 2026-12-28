@@ -3165,6 +3165,35 @@ function showAudioBar(o){
 }
 syncModeUi();
 
+/* Away from home the server picks the small file unless it knows the link can
+   carry more. A computer times one download (the server answers with nothing at
+   home) and says so; a phone never does, since it is usually on mobile data.
+   Null means: nothing to report. Kept ten minutes, a link changes with the room. */
+async function linkMbps(){
+  if(S.pref || !S.target || !/^(vlc|phone)$/.test(S.target.kind)) return null;
+  if(window.matchMedia("(hover: none) and (pointer: coarse)").matches) return null;
+  if(S.link && Date.now()-S.link.at<6e5) return S.link.mbps;
+  let mbps=null;
+  const stop=new AbortController(), timer=setTimeout(()=>stop.abort(),8000);
+  try{
+    const r=await fetch("/speedtest",{cache:"no-store",signal:stop.signal});
+    if(r.status===200){
+      const reader=r.body.getReader();
+      let bytes=0, t0=0, secs=0;
+      while(secs<4){
+        const {done,value}=await reader.read();
+        if(done) break;
+        if(!t0){ t0=performance.now(); continue; }   // the clock starts at the first byte
+        bytes+=value.length; secs=(performance.now()-t0)/1000;
+      }
+      reader.cancel().catch(()=>{});
+      // A very fast link delivers it all almost at once, which still counts.
+      if(bytes>1e6) mbps=Math.round(bytes*8/Math.max(secs,0.05)/1e5)/10;
+    }
+  }catch{} finally{ clearTimeout(timer); }
+  S.link={mbps,at:Date.now()};
+  return mbps;
+}
 async function runSearch(q){
   stopTrailers();                 // a new query replaces the card the trailer sits in
   if(S.search.abort) S.search.abort.abort();
@@ -3188,6 +3217,9 @@ async function runSearch(q){
   // (vlc/phone) rank by seeds; NVENC targets (chromecast/renderer) prefer H.264.
   if(S.target&&S.target.kind) qs+="&target="+encodeURIComponent(S.target.kind);
   if(S.pref) qs+="&pref="+encodeURIComponent(S.pref);
+  const mbps=await linkMbps();
+  if(ac.signal.aborted) return;
+  if(mbps) qs+="&mbps="+mbps;
   let d;
   try{ d=await api("/search?"+qs,{signal:ac.signal}); }
   catch(e){ if(e.name==="AbortError")return;
@@ -3629,7 +3661,8 @@ async function fastPlay(query, isTV, poster){
   // HEVC -- 3.3x the peers and 1.7x fewer bytes to move. S.target is guaranteed set
   // by the guard above, so there is nothing to fall back to.
   const tq = (S.target && S.target.kind) ? "&target="+encodeURIComponent(S.target.kind) : "";
-  const fq = S.pref ? "&pref="+encodeURIComponent(S.pref) : "";
+  const mbps = await linkMbps();
+  const fq = S.pref ? "&pref="+encodeURIComponent(S.pref) : mbps ? "&mbps="+mbps : "";
   let d; try{ d=await api("/search?q="+encodeURIComponent(query)+(isTV?"&tv=1":"&movie=1")+tq+fq); }
   catch{ showPlayError(query,poster,"spela unreachable",()=>fastPlay(query,isTV,poster)); return; }
   S.search.data=d;
