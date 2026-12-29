@@ -20,13 +20,26 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
 
 A 25.8 GB source (about 69 Mbit/s) was added 22:20:37 and handed to VLC 22:24:17. The remote said *Filling the opening buffer* all
 the while. The link was not the limit: 7 GB had arrived by then, and 357 Mbit/s was measured minutes later with the peer port
-open and 39 peers coming in. Only the first 64 MB and the file's end were waited for, so the pieces arrived somewhere else in the file. The owner: *"That seems
+open and 39 peers coming in. Only the first 64 MB and the file's end were waited for, so a piece of one of those was late while the rest of the file streamed in. The owner: *"That seems
 like we could've started the stream a bit quicker, right?"*
 
-**Likely cause, read in the code and not tested:** a piece is asked for first only while a reader is open on it. `startup_buffer`
-and `ends_present` open one for 750 and 400 ms at each poll and then drop it, so between polls the rest of the file competes on
-equal terms. To try: one reader held open on the opening and one on the end from the moment the source is added until both are
-in, and the time to ready measured on a large source before and after. A restart of the server is refused while something plays.
+**What is ruled out: the order pieces are asked for in.** librqbit already takes a file's first piece, its last, then the rest
+from the start (`iter_piece_priorities`), with or without a reader open, so holding a reader open on the opening gains nothing.
+**What fits, not yet measured:** one slow peer holding a piece of the opening. The pieces are 8 MiB, so the opening is 8 to 9
+pieces and each comes from one peer. A piece being fetched is skipped by everyone else, and another peer takes it over only
+once it has been under way 10 times as long as that peer's own average piece, so the rest of the file streams past it.
+`docs/librqbit_streaming_faststart_research_2026_07_05.md` § 2c named this weak spot in July and kept a change to the library
+for the case where more trackers and an open peer port do not close the gap. Both are in place now.
+
+**Next:**
+1. While nothing plays, log at each readiness poll which opening pieces are missing and for how long; one slow start then
+   shows whether this is the cause.
+2. If it is, bring the upstream proposal [rqbit #696](https://github.com/ikatson/rqbit/pull/696) (up to two more peers help with
+   the first four pieces a reader waits for) to our fork. Another user measured the median wait for a file's first and last
+   bytes at 10.7 s without it, 6.2 s with it and 3.3 s with its follow-ups. [#702](https://github.com/ikatson/rqbit/pull/702) is
+   the smaller alternative (take the piece over sooner). Both are written for a later version than ours, where the piece picker
+   is its own file.
+3. Measure before and after on the same sources, taking turns, since swarms vary a lot.
 
 ### ✅ RULED: VLC demotes Dolby Vision profile 5
 

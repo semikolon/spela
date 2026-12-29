@@ -92,7 +92,9 @@ rate is below bitrate” the current policy. Revisit sustained slow-swarm protec
 measurements, not by silently restoring the percentage rule.
 
 Early proposals also called for adding global sequential piece priority and deduplicating
-fire-and-forget prefetch tasks. librqbit already prioritizes first/last/middle pieces;
+fire-and-forget prefetch tasks. librqbit already takes a file's first piece, its last, then
+the rest in order, so the opening needs no extra request to come first (a slow peer holding
+one of its pieces is another matter: `TODO.md` § four minutes before VLC started);
 opening verification is now bounded and cancels on return. `prefetch_ends` and
 `prefetch_at` still spawn detached reads; do not describe them as fully deduplicated or
 cancelled. Audit those callers separately, and do not duplicate a priority mechanism

@@ -651,6 +651,33 @@ impl AppState {
         before - self.watched.len()
     }
 
+    /// When the viewer last watched anything of this show: an episode finished or marked,
+    /// or a play still under way. The baseline rows written at migration carry the day of
+    /// the migration, not a viewing, so they do not count.
+    pub fn last_watched_at(&self, imdb_id: Option<&str>, show: &str) -> Option<DateTime<Utc>> {
+        let done = self
+            .watched
+            .iter()
+            .filter(|w| !w.seed && ledger_row_is_show(w, imdb_id, show))
+            .map(|w| w.watched_at);
+        let clean =
+            |t: &str| crate::following::clean_title(&crate::search::clean_title_for_tmdb(t));
+        let under_way = self
+            .in_progress
+            .values()
+            .filter(|e| {
+                match (
+                    imdb_id.filter(|s| !s.is_empty()),
+                    e.imdb_id.as_deref().filter(|s| !s.is_empty()),
+                ) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    _ => clean(e.show.as_deref().unwrap_or(&e.title)) == clean(show),
+                }
+            })
+            .map(|e| e.updated_at);
+        done.chain(under_way).max()
+    }
+
     /// Is THIS episode of this show in the ledger?
     pub fn has_watched_episode(&self, imdb_id: Option<&str>, show: &str, se: (u32, u32)) -> bool {
         self.watched

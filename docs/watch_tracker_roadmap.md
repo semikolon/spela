@@ -229,6 +229,8 @@ The watched ledger and resume positions live in `state.json`, not a separate
      Recommendations are de-duplicated against Continue, New Episodes and seen titles
      in this response. The endpoint's recommendation field is retained even though
      the Home UI does not currently render it.
+   - **Order**: both sections put what was watched last first (`last_watched_at`; baseline rows from the
+     migration do not count, and a series never watched here comes after the rest).
    - **Home UI** (`static/remote.html`, `loadHome`): Continue → New Episodes →
      Coming Soon. Home is the default landing; Continue tap re-searches and resumes.
      The backend still returns `recommended`, but the current Home renderer does not

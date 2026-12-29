@@ -6941,6 +6941,9 @@ async fn compute_following_shows(state: &SharedState, app: &AppState) -> (Vec<Va
             // (specials/S0 dropped) + which ones are marked seen.
             "season_numbers": st.seasons.iter().filter(|(s, _)| *s != 0).map(|(s, _)| *s).collect::<Vec<u32>>(),
             "seen_seasons": show.seen_seasons.clone(),
+            "last_watched": app
+                .last_watched_at(show.imdb_id.as_deref(), &show.title)
+                .map(|t| t.timestamp()),
         }));
     }
     // Most new first; ties keep TMDB/insertion order.
@@ -7038,6 +7041,11 @@ fn continue_entry_is_watched(app: &AppState, e: &InProgressEntry) -> bool {
     })
 }
 
+/// The series watched last comes first; those never watched here keep their order, after the rest.
+fn most_recently_watched_first(shows: &mut [Value]) {
+    shows.sort_by_key(|s| std::cmp::Reverse(s["last_watched"].as_i64()));
+}
+
 async fn handle_home(State(state): State<SharedState>) -> Json<Value> {
     let app = AppState::load(&state.state_dir);
 
@@ -7075,6 +7083,7 @@ async fn handle_home(State(state): State<SharedState>) -> Json<Value> {
         .into_iter()
         .filter(|s| s["new_count"].as_u64().unwrap_or(0) > 0)
         .collect();
+    most_recently_watched_first(&mut new_eps);
 
     // Continue — in-progress plays, most-recently-advanced first, with a percent.
     // A match against a New-Episodes next-unwatched folds in (annotate + skip);
@@ -15535,6 +15544,48 @@ mod tests {
             poster_url: None,
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn the_start_page_puts_the_series_watched_last_first() {
+        let mut app = AppState::default();
+        let id = |s: &str| Some(s.to_string());
+        app.mark_watched_auto(id("tt1"), "Pachinko S01E06".into());
+        app.mark_watched_auto(id("tt2"), "Search Party S05E03".into());
+        app.mark_watched_seed(id("tt3"), "Andor S01E01".into());
+        app.save_position_smart(id("tt4"), Some("Ahsoka S01E06".into()), 600.0, Some(2400.0));
+        let day = |n: i64| chrono::Utc::now() - chrono::Duration::days(n);
+        for w in app.watched.iter_mut() {
+            w.watched_at = if w.title.contains("Pachinko") {
+                day(90)
+            } else {
+                day(5)
+            };
+            if w.seed {
+                w.watched_at = day(0);
+            }
+        }
+        let row = |t: &str, i: &str| json!({"title": t, "last_watched": app.last_watched_at(Some(i), t).map(|d| d.timestamp())});
+        let mut shows = vec![
+            row("Pachinko", "tt1"),
+            row("Andor", "tt3"),
+            row("Never Started", "tt9"),
+            row("Search Party", "tt2"),
+            row("Ahsoka", "tt4"),
+        ];
+        most_recently_watched_first(&mut shows);
+        let order: Vec<_> = shows.iter().map(|s| s["title"].as_str().unwrap()).collect();
+        // Andor's only row is the migration's baseline, so it counts as never watched here.
+        assert_eq!(
+            order,
+            [
+                "Ahsoka",
+                "Search Party",
+                "Pachinko",
+                "Andor",
+                "Never Started"
+            ]
+        );
     }
 
     #[test]
