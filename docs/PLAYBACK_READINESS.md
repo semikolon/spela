@@ -32,6 +32,10 @@ file might still wait. On a new source, clear old measured quality/progress and 
 late responses belonging to the old request. Show source claims provisionally, then
 replace them with information from the actual served file.
 
+**A poll never waits for something the download decides.** ffprobe on a file with its header here and the rest missing reads
+through every missing byte, minutes for a large file, so a file is probed only once its first 16 MB are here, and for at most
+5 s (`transcode::opening_is_here`, `run_probe`). A new question asked of an unfinished file goes through the same two.
+
 ## Complete files and stable identity
 
 Direct static serving requires full allocated-byte coverage (`allocation_covers_file`);

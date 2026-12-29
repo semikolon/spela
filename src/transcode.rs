@@ -500,10 +500,70 @@ impl MediaQuality {
     }
 }
 
+/// How much of a file's beginning must be here before ffprobe is asked about it.
+const PROBE_NEEDS_BYTES: u64 = 16 * 1024 * 1024;
+/// How long one question about a file on disk may take. An answer comes in 0.1 s.
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Is enough of the beginning here for ffprobe to answer from it?
+///
+/// With a video's header here and the rest still missing, ffprobe reads through every
+/// missing byte for the next piece of video. On a 24 GB episode with its first 3 MB here
+/// that took over three minutes, and the readiness poll that asked waited for it
+/// (2026-12-29: ready to open long before, opened after 3 min 40 s). 8 MB was enough for
+/// the same file. A file system that cannot say where the gaps are gets the time limit only.
+pub fn opening_is_here(path: &std::path::Path) -> bool {
+    let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
+        return false;
+    };
+    crate::disk::contiguous_from(path, 0).is_none_or(|have| have >= len.min(PROBE_NEEDS_BYTES))
+}
+
+/// Run a probe of a file on disk; past `limit` it is killed and there is no answer.
+async fn run_probe(
+    cmd: &mut tokio::process::Command,
+    limit: std::time::Duration,
+) -> Option<std::process::Output> {
+    match tokio::time::timeout(limit, cmd.kill_on_drop(true).output()).await {
+        Ok(out) => out.ok(),
+        Err(_) => {
+            tracing::warn!("a probe took over {}s and was stopped", limit.as_secs());
+            None
+        }
+    }
+}
+
+/// A video file's length in seconds, or None while its beginning is not here yet.
+pub async fn probe_duration(path: &std::path::Path) -> Option<f64> {
+    if !opening_is_here(path) {
+        return None;
+    }
+    let out = run_probe(
+        tokio::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path),
+        PROBE_LIMIT,
+    )
+    .await?;
+    let secs: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    (secs > 0.0).then_some(secs)
+}
+
 /// Probe one file with ffprobe. ~100-300 ms, so callers cache by path — the
-/// answer never changes for a given file.
+/// answer never changes for a given file. None while its beginning is not here yet.
 pub async fn probe_media_quality(path: &std::path::Path) -> Option<MediaQuality> {
-    let out = tokio::process::Command::new("ffprobe")
+    if !opening_is_here(path) {
+        return None;
+    }
+    let out = run_probe(
+        tokio::process::Command::new("ffprobe")
         .args([
             "-v",
             "error",
@@ -518,10 +578,10 @@ pub async fn probe_media_quality(path: &std::path::Path) -> Option<MediaQuality>
             "-of",
             "json",
         ])
-        .arg(path)
-        .output()
-        .await
-        .ok()?;
+        .arg(path),
+        PROBE_LIMIT,
+    )
+    .await?;
     if !out.status.success() {
         return None;
     }
@@ -2242,5 +2302,57 @@ mod tests {
         assert!(result.contains("00:15:00,000 --> 00:15:04,000"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}
+
+#[cfg(test)]
+mod probe_of_a_partial_file_tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::time::{Duration, Instant};
+
+    /// A download with `here` bytes of its beginning, some further in, and a gap between.
+    fn partial(dir: &std::path::Path, here: usize) -> std::path::PathBuf {
+        let p = dir.join(format!("{here}.mkv"));
+        let mut f = std::fs::File::create(&p).unwrap();
+        // The first bytes of a Matroska file, so ffprobe settles on the format.
+        f.write_all(&[0x1A, 0x45, 0xDF, 0xA3]).unwrap();
+        f.write_all(&vec![1u8; here - 4]).unwrap();
+        f.seek(SeekFrom::Start(300 * 1024 * 1024)).unwrap();
+        f.write_all(&vec![1u8; 1024 * 1024]).unwrap();
+        f.set_len(24 * 1024 * 1024 * 1024).unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn a_file_is_not_probed_before_its_beginning_is_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let early = partial(dir.path(), 3 * 1024 * 1024);
+        if crate::disk::contiguous_from(&early, 0).is_none() {
+            return; // this file system does not tell where the gaps are
+        }
+        assert!(!opening_is_here(&early));
+        let asked = Instant::now();
+        assert!(probe_duration(&early).await.is_none());
+        assert!(probe_media_quality(&early).await.is_none());
+        assert!(asked.elapsed() < Duration::from_millis(500));
+
+        assert!(opening_is_here(&partial(dir.path(), 17 * 1024 * 1024)));
+        let small = dir.path().join("small.mkv");
+        std::fs::write(&small, [1u8; 700]).unwrap();
+        assert!(opening_is_here(&small), "a whole small file is all here");
+        assert!(!opening_is_here(&dir.path().join("none.mkv")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probe_that_does_not_answer_is_stopped() {
+        let asked = Instant::now();
+        let mut slow = tokio::process::Command::new("sleep");
+        slow.arg("30");
+        assert!(run_probe(&mut slow, Duration::from_millis(200))
+            .await
+            .is_none());
+        assert!(asked.elapsed() < Duration::from_secs(3));
     }
 }

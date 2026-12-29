@@ -76,6 +76,11 @@ fn iso639_1_to_2(lang: &str) -> &str {
 async fn extract_embedded_subtitle(source: &Path, lang: &str, dest_srt: &Path) -> Result<bool> {
     use tokio::process::Command;
 
+    // ffprobe and ffmpeg would read through everything still missing from a download.
+    if !crate::transcode::opening_is_here(source) {
+        return Ok(false);
+    }
+
     // List subtitle streams in the source.
     let probe = Command::new("ffprobe")
         .args([
@@ -403,6 +408,10 @@ async fn align_srt_with_alass(
 /// read-only library drive. Returns the ref path on non-trivial output.
 async fn extract_any_text_subtitle_ref(source: &Path, work_dir: &Path) -> Option<PathBuf> {
     use tokio::process::Command;
+
+    if !crate::transcode::opening_is_here(source) {
+        return None;
+    }
 
     let probe = Command::new("ffprobe")
         .args([

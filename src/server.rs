@@ -13033,9 +13033,9 @@ async fn handle_vlc_ready(
         .file_relative_path(tid, file_index.unwrap_or(0) as usize)
         .map(|rel| resolve_media_dir(&state).join(rel));
     // Runway needs a DURATION to be expressed in minutes, and while a stream is still
-    // buffering nothing is playing yet so `live_position` has none. The file itself does:
-    // the container header downloads first, so ffprobe reads it off the partial. Cached
-    // per torrent — it never changes, and the probe is the only non-trivial cost here.
+    // buffering nothing is playing yet so `live_position` has none. The file itself does,
+    // once its beginning is here (`probe_duration` asks for no earlier, or this poll would
+    // wait minutes for ffprobe). Cached per torrent, since it never changes.
     //
     // Every guard is read into a plain value and DROPPED before the await: holding a
     // std::sync MutexGuard across an await makes the future non-Send, which axum rejects
@@ -13045,11 +13045,7 @@ async fn handle_vlc_ready(
         Some(d) => Some(d),
         None => match (&file_path, bytes > 0) {
             (Some(p), true) => {
-                let probed = crate::transcode::detect_codecs(&p.to_string_lossy(), None)
-                    .await
-                    .ok()
-                    .and_then(|c| c.duration)
-                    .filter(|d| *d > 0.0);
+                let probed = crate::transcode::probe_duration(p).await;
                 if let Some(d) = probed {
                     lock_recover(&state.media_dur).insert(tid, d);
                 }

@@ -16,27 +16,22 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
   switch in the remote.
 - The same helper is where the VLC relay belongs, so that VLC control works for others as well.
 
-### 🔓 OPEN: four minutes before VLC started a 4K episode, with 7 GB already here (29 December 2026, cause not found)
+### 🔓 WATCH: the next large plays, for how fast they open
 
-A 25.8 GB source (about 69 Mbit/s) was added 22:20:37 and handed to VLC 22:24:17. The remote said *Filling the opening buffer* all
-the while. The link was not the limit: 7 GB had arrived by then, and 357 Mbit/s was measured minutes later with the peer port
-open and 39 peers coming in. Only the first 64 MB and the file's end were waited for, so a piece of one of those was late while the rest of the file streamed in. The owner: *"That seems
-like we could've started the stream a bit quicker, right?"*
+A 25.8 GB episode took 3 min 40 s to open on 29 December. **Cause, proven:** the readiness poll asked ffprobe for the video's length
+when the first 3 MB had arrived, and ffprobe read through the missing 24 GB while the poll waited for it. The journal shows a
+poll every 2 s until 22:20:54 and the next at 22:24:17; with 4 MB of that file here ffprobe gives no answer in 25 s, with 8 MB it
+answers in 0.1 s. Now no file is probed before its first 16 MB are here, and no probe outlives 5 s (`transcode::opening_is_here`).
 
-**What is ruled out: the order pieces are asked for in.** librqbit already takes a file's first piece, its last, then the rest
-from the start (`iter_piece_priorities`), with or without a reader open, so holding a reader open on the opening gains nothing.
-**The cause that fits, reproduced in a test and not yet seen in a real log:** one slow peer holding a piece of the opening. The
-pieces are 8 MiB, each comes from one peer, everyone else skips it, and another peer takes it over only after 10 times that
-peer's own average piece time. The library's author names the same limit (rqbit issue 331).
+**A second, separate weakness, fixed in our fork** (`semikolon/rqbit`, branch `streaming-urgent-pieces`): a piece comes from one peer and is
+taken over only after 10 times another peer's average, so one slow peer can hold up the opening while the rest streams past. Up
+to two more peers now help with the first four pieces a reader waits for, once a piece arrives at less than half the speed the
+helper would fetch it at. One slow seeder among three fast ones: the first 16 MiB in 2.5 s instead of 10.9 s. It was not what
+held up that episode. The published proposal ([rqbit #696](https://github.com/ikatson/rqbit/pull/696)) helps after one second
+whatever the piece's speed; the same test then fetched the file 2.3 times over.
 
-**Built in our fork** (`semikolon/rqbit`, branch `streaming-urgent-pieces`): up to two more peers help with the first four pieces a
-reader waits for, once a piece arrives at less than half the speed the helper would fetch it at. One slow seeder among three
-fast ones: the first 16 MiB in 2.5 s instead of 10.9 s. The published proposal ([rqbit #696](https://github.com/ikatson/rqbit/pull/696))
-helps after one second whatever the piece's speed; the same test then fetched the file 2.3 times over.
-
-**Next:** at the next plays read the server's `vlc opening:` lines: how much of the opening is here in a row, whether the file's
-end is, how much has arrived in all. A long gap between two lines while the total grows means a piece still gets stuck.
-Then offer the joining rule upstream, on #696.
+**Next:** at the next plays read the server's `vlc opening:` lines (how much is here in a row, whether the file's end is, how much in
+all): a gap between two lines longer than the poll's 2 s means something waits again. Then offer the joining rule upstream, on #696.
 
 ### ✅ RULED: VLC demotes Dolby Vision profile 5
 
