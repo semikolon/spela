@@ -1510,7 +1510,7 @@ function pinQuery(pin, lead){
 }
 async function vlcWaitReady(id, gen, pin){
   const q = pinQuery(pin, "?");
-  for(let i=0;i<600;i++){   // ~15 min cap at 1.5s/poll
+  for(const began=Date.now(); Date.now()-began<900000; ){   // 15 min cap
     if(gen!=null && S.vlcGen!==gen) return "superseded";  // a newer VLC source took over — stop this loop silently
     const step=takeStepDown(gen); if(step!=null) return {stepTo:step};
     let d; try{ d=await api("/vlc/"+id+"/ready"+q); }catch(e){
@@ -1554,7 +1554,9 @@ async function vlcWaitReady(id, gen, pin){
     if(S.now.warming) renderWarmPanel();
     // Interruptible, so a tap on "Smaller copy" acts at once rather than at the
     // next poll.
-    await new Promise(r=>{ S.now.vlcWake=r; setTimeout(r,1500); });
+    // Each answer already waits up to a second for more of the opening, so asking again at
+    // once costs little, and VLC opens the moment it can.
+    await new Promise(r=>{ S.now.vlcWake=r; setTimeout(r,250); });
     const stepped=takeStepDown(gen); if(stepped!=null) return {stepTo:stepped};
   }
   S.now.vlcErr="Still buffering — the swarm may be slow."; return false;

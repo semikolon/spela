@@ -519,12 +519,90 @@ pub fn opening_is_here(path: &std::path::Path) -> bool {
     crate::disk::contiguous_from(path, 0).is_none_or(|have| have >= len.min(PROBE_NEEDS_BYTES))
 }
 
-/// Run a probe of a file on disk; past `limit` it is killed and there is no answer.
+/// The least of a file's beginning that is worth asking about.
+const PROBE_HEAD_MIN: u64 = 1024 * 1024;
+/// The most that is handed over: streams, length and the Dolby Vision record stand first.
+const PROBE_HEAD_MAX: u64 = 8 * 1024 * 1024;
+
+/// What ffprobe is given of a file.
+enum ProbeInput {
+    /// The file itself: whole, or on a file system that cannot say where its gaps are.
+    File,
+    /// Only the beginning, as far as it has arrived. ffprobe then has no gap to read through,
+    /// and answers in 0.1 s from the first megabyte of a file it could not open for minutes.
+    Head(Vec<u8>),
+}
+
+/// None while less than `PROBE_HEAD_MIN` of the beginning is here.
+fn probe_input(path: &std::path::Path) -> Option<ProbeInput> {
+    use std::io::Read;
+    let len = std::fs::metadata(path).ok()?.len();
+    let Some(have) = crate::disk::contiguous_from(path, 0) else {
+        return Some(ProbeInput::File);
+    };
+    if have >= len {
+        return Some(ProbeInput::File);
+    }
+    if have < PROBE_HEAD_MIN {
+        return None;
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(have.min(PROBE_HEAD_MAX))
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(ProbeInput::Head(head))
+}
+
+/// Ask ffprobe `args` about a file that may still be downloading. An MP4 can keep its index
+/// at the end, so its beginning alone says nothing: such a file is asked about itself once
+/// `opening_is_here`.
+async fn probe_file(path: &std::path::Path, args: &[&str]) -> Option<std::process::Output> {
+    let answered = |out: &std::process::Output| {
+        out.status.success() && out.stdout.iter().any(|b| b.is_ascii_digit())
+    };
+    if let ProbeInput::Head(head) = probe_input(path)? {
+        let mut cmd = tokio::process::Command::new("ffprobe");
+        cmd.args(args).arg("pipe:0");
+        match run_probe(&mut cmd, Some(head), PROBE_LIMIT).await {
+            Some(out) if answered(&out) => return Some(out),
+            _ if !opening_is_here(path) => return None,
+            _ => {}
+        }
+    }
+    let mut cmd = tokio::process::Command::new("ffprobe");
+    cmd.args(args).arg(path);
+    run_probe(&mut cmd, None, PROBE_LIMIT).await
+}
+
+/// Run a probe, with `input` on its standard input; past `limit` it is killed and there is no
+/// answer.
 async fn run_probe(
     cmd: &mut tokio::process::Command,
+    input: Option<Vec<u8>>,
     limit: std::time::Duration,
 ) -> Option<std::process::Output> {
-    match tokio::time::timeout(limit, cmd.kill_on_drop(true).output()).await {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    cmd.kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    let mut child = cmd.spawn().ok()?;
+    let stdin = child.stdin.take();
+    let feed = async move {
+        if let (Some(mut stdin), Some(bytes)) = (stdin, input) {
+            // It stops reading once it knows enough, which closes the pipe on us.
+            let _ = stdin.write_all(&bytes).await;
+        }
+    };
+    let asked = async { tokio::join!(feed, child.wait_with_output()).1 };
+    match tokio::time::timeout(limit, asked).await {
         Ok(out) => out.ok(),
         Err(_) => {
             tracing::warn!("a probe took over {}s and was stopped", limit.as_secs());
@@ -535,21 +613,16 @@ async fn run_probe(
 
 /// A video file's length in seconds, or None while its beginning is not here yet.
 pub async fn probe_duration(path: &std::path::Path) -> Option<f64> {
-    if !opening_is_here(path) {
-        return None;
-    }
-    let out = run_probe(
-        tokio::process::Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(path),
-        PROBE_LIMIT,
+    let out = probe_file(
+        path,
+        &[
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ],
     )
     .await?;
     let secs: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
@@ -559,12 +632,9 @@ pub async fn probe_duration(path: &std::path::Path) -> Option<f64> {
 /// Probe one file with ffprobe. ~100-300 ms, so callers cache by path — the
 /// answer never changes for a given file. None while its beginning is not here yet.
 pub async fn probe_media_quality(path: &std::path::Path) -> Option<MediaQuality> {
-    if !opening_is_here(path) {
-        return None;
-    }
-    let out = run_probe(
-        tokio::process::Command::new("ffprobe")
-        .args([
+    let out = probe_file(
+        path,
+        &[
             "-v",
             "error",
             "-select_streams",
@@ -577,15 +647,15 @@ pub async fn probe_media_quality(path: &std::path::Path) -> Option<MediaQuality>
             "format=duration,size",
             "-of",
             "json",
-        ])
-        .arg(path),
-        PROBE_LIMIT,
+        ],
     )
     .await?;
     if !out.status.success() {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let mut v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    // Asked about its beginning alone, ffprobe does not know the file's size.
+    v["format"]["size"] = serde_json::json!(std::fs::metadata(path).ok()?.len().to_string());
     media_quality_from_ffprobe_json(&v)
 }
 
@@ -2324,10 +2394,49 @@ mod probe_of_a_partial_file_tests {
         p
     }
 
+    /// A real video whose end is missing, as a download has it: ffprobe on the file itself
+    /// reads through the gap, and on its first megabyte answers at once.
+    #[tokio::test]
+    async fn the_first_megabyte_of_a_download_tells_its_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = dir.path().join("whole.mkv");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=640x360:rate=25,noise=alls=60:allf=t")
+            .args(["-t", "12", "-c:v", "mpeg4", "-b:v", "8M"])
+            .arg(&whole)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            return; // no ffmpeg here
+        }
+        let bytes = std::fs::read(&whole).unwrap();
+        assert!(bytes.len() > 3 * 1024 * 1024, "{}", bytes.len());
+        let early = dir.path().join("early.mkv");
+        let mut f = std::fs::File::create(&early).unwrap();
+        f.write_all(&bytes[..2 * 1024 * 1024]).unwrap();
+        f.set_len(8 * 1024 * 1024 * 1024).unwrap();
+        if crate::disk::contiguous_from(&early, 0).is_none_or(|n| n > 64 * 1024 * 1024) {
+            return; // this file system does not tell where the gaps are
+        }
+        let asked = Instant::now();
+        let secs = probe_duration(&early).await.unwrap();
+        assert!((11.5..12.5).contains(&secs), "{secs}");
+        let q = probe_media_quality(&early).await.unwrap();
+        assert_eq!((q.width, q.height), (640, 360));
+        // The bitrate is of the whole file, not of the part that is here.
+        let expect = 8.0 * 8.0 * 1024f64.powi(3) / secs;
+        assert!((q.bitrate_bps as f64 / expect - 1.0).abs() < 0.02);
+        assert!(
+            asked.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
     #[tokio::test]
     async fn a_file_is_not_probed_before_its_beginning_is_here() {
         let dir = tempfile::tempdir().unwrap();
-        let early = partial(dir.path(), 3 * 1024 * 1024);
+        let early = partial(dir.path(), 700 * 1024);
         if crate::disk::contiguous_from(&early, 0).is_none() {
             return; // this file system does not tell where the gaps are
         }
@@ -2350,7 +2459,7 @@ mod probe_of_a_partial_file_tests {
         let asked = Instant::now();
         let mut slow = tokio::process::Command::new("sleep");
         slow.arg("30");
-        assert!(run_probe(&mut slow, Duration::from_millis(200))
+        assert!(run_probe(&mut slow, None, Duration::from_millis(200))
             .await
             .is_none());
         assert!(asked.elapsed() < Duration::from_secs(3));

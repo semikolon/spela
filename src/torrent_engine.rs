@@ -70,6 +70,17 @@ use librqbit::{
 //      where the unnameable concrete type stays local. The handler only uses
 //      it through its public AsyncRead/AsyncSeek/inherent `len()` surface.
 
+/// What a play otherwise has to ask the swarm for first: the release's description (its
+/// files and piece hashes) and the peers that answered.
+struct KnownRelease {
+    torrent: bytes::Bytes,
+    peers: Vec<std::net::SocketAddr>,
+}
+/// Filled once; None when the swarm did not answer.
+type LookUp = (Instant, Arc<tokio::sync::OnceCell<Option<KnownRelease>>>);
+/// Peers come and go, and a release nobody plays is not worth remembering.
+const LOOKUP_MEMORY: Duration = Duration::from_secs(30 * 60);
+
 /// Pure-Rust torrent engine. Wraps `librqbit::Session` with a spela-shaped
 /// surface (u32 IDs, URL building, progress polling) so the rest of spela can
 /// switch between this engine and the legacy webtorrent path with minimal
@@ -89,6 +100,8 @@ pub struct TorrentEngine {
     dead_magnets: Mutex<HashMap<String, Instant>>,
     /// The one lasting request per file for its opening and its end (`hold_opening`).
     openers: Mutex<HashMap<(u32, usize), tokio::task::AbortHandle>>,
+    /// Releases looked up ahead of a play (`look_up`), by infohash.
+    lookups: Mutex<HashMap<String, LookUp>>,
     /// Where librqbit writes files. Held because `ManagedTorrentShared::options` is
     /// private in 8.1.x, so a torrent cannot be asked where its own files live —
     /// `file_relative_path` returns a RELATIVE path for exactly this reason.
@@ -289,6 +302,7 @@ impl TorrentEngine {
             started_count: AtomicU32::new(0),
             dead_magnets: Mutex::new(HashMap::new()),
             openers: Mutex::new(HashMap::new()),
+            lookups: Mutex::new(HashMap::new()),
             media_dir: media_dir.to_path_buf(),
         });
         engine.settle_restored_torrents().await;
@@ -702,12 +716,21 @@ impl TorrentEngine {
         if magnet_is_cooling_down(&self.dead_magnets, magnet) {
             return Err(anyhow!("{}", NO_PEERS_ERROR));
         }
-        let added = tokio::time::timeout(
-            METADATA_TIMEOUT,
-            self.session
-                .add_torrent(AddTorrent::Url(magnet.into()), Some(opts)),
-        )
-        .await;
+        // Looked up when its search result was shown? Then its description is here, or on its
+        // way, and the first peers are known by address.
+        let known = self.looked_up(magnet).await;
+        let (add, opts) = match known {
+            Some((torrent, peers)) => (
+                AddTorrent::TorrentFileBytes(torrent),
+                AddTorrentOptions {
+                    initial_peers: Some(peers),
+                    ..opts
+                },
+            ),
+            None => (AddTorrent::Url(magnet.into()), opts),
+        };
+        let added =
+            tokio::time::timeout(METADATA_TIMEOUT, self.session.add_torrent(add, Some(opts))).await;
         let response = match added {
             Ok(r) => r.context("session.add_torrent failed")?,
             Err(_) => {
@@ -749,6 +772,59 @@ impl TorrentEngine {
             url: build_stream_url("127.0.0.1", self.stream_port, id_u32, file_idx_usize),
             file_index: file_idx_usize,
         })
+    }
+
+    /// Ask the swarm what a release consists of before anyone plays it, so that a play can go
+    /// straight to its video. Nothing of the video is downloaded and nothing is written to
+    /// disk: downloads wait for a deliberate play. Bounded by METADATA_TIMEOUT.
+    pub async fn look_up(&self, magnet: &str) {
+        let Some(hash) = infohash_of(magnet) else {
+            return;
+        };
+        if validate_magnet_uri(magnet).is_err()
+            || self.already_managed(magnet).is_some()
+            || magnet_is_cooling_down(&self.dead_magnets, magnet)
+        {
+            return;
+        }
+        let cell = {
+            let mut lookups = self.lookups.lock().unwrap();
+            lookups.retain(|_, (at, _)| at.elapsed() < LOOKUP_MEMORY);
+            lookups
+                .entry(hash)
+                .or_insert_with(|| (Instant::now(), Default::default()))
+                .1
+                .clone()
+        };
+        cell.get_or_init(|| async {
+            let opts = AddTorrentOptions {
+                list_only: true,
+                ..Default::default()
+            };
+            let asked = self
+                .session
+                .add_torrent(AddTorrent::Url(magnet.into()), Some(opts));
+            match tokio::time::timeout(METADATA_TIMEOUT, asked).await {
+                Ok(Ok(AddTorrentResponse::ListOnly(l))) => Some(KnownRelease {
+                    torrent: l.torrent_bytes,
+                    peers: l.seen_peers,
+                }),
+                _ => None,
+            }
+        })
+        .await;
+    }
+
+    /// The answer of an earlier `look_up`, waiting for one still under way.
+    async fn looked_up(&self, magnet: &str) -> Option<(bytes::Bytes, Vec<std::net::SocketAddr>)> {
+        let hash = infohash_of(magnet)?;
+        let cell = {
+            let lookups = self.lookups.lock().unwrap();
+            let (at, cell) = lookups.get(&hash)?;
+            (at.elapsed() < LOOKUP_MEMORY).then(|| cell.clone())?
+        };
+        let known = cell.get_or_init(|| async { None }).await.as_ref()?;
+        Some((known.torrent.clone(), known.peers.clone()))
     }
 
     /// Poll a torrent's current state. Returns None for the Local Bypass
@@ -1046,6 +1122,10 @@ impl TorrentEngine {
             false
         }
     }
+}
+
+fn infohash_of(magnet: &str) -> Option<String> {
+    Some(Magnet::parse(magnet).ok()?.as_id20()?.as_string())
 }
 
 /// Is this torrent still having the files on disk checked?
@@ -1576,6 +1656,7 @@ mod opening_tests {
             started_count: AtomicU32::new(0),
             dead_magnets: Mutex::new(HashMap::new()),
             openers: Mutex::new(HashMap::new()),
+            lookups: Mutex::new(HashMap::new()),
             media_dir: dir.to_path_buf(),
         }
     }
@@ -1675,6 +1756,68 @@ mod opening_tests {
             .expect("the file never finished")
             .unwrap();
         out
+    }
+
+    /// These sessions have no trackers and no DHT, so a magnet alone can find nobody: the
+    /// play gets here only through what was looked up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_release_looked_up_ahead_starts_without_asking_the_swarm() {
+        let (dir, torrent, contents) = source(&[3 * MIB, 2 * MIB + 5], MIB as u32).await;
+        let (_s, addr) = seeder(dir.path(), &torrent, 50_000_000).await;
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        let hash = librqbit::torrent_from_bytes::<librqbit::ByteBufOwned>(&torrent)
+            .unwrap()
+            .info_hash
+            .as_string();
+        let magnet = format!("magnet:?xt=urn:btih:{hash}");
+        assert!(e.start(&magnet, Some(1)).await.is_err(), "nobody to ask");
+
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        e.lookups
+            .lock()
+            .unwrap()
+            .insert(hash, (Instant::now(), cell.clone()));
+        // The click comes while the look-up is still under way: the play waits for it.
+        let answer = async {
+            cell.get_or_init(|| async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Some(KnownRelease {
+                    torrent: torrent.clone().into(),
+                    peers: vec![addr],
+                })
+            })
+            .await;
+        };
+        let play = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            e.start(&magnet, Some(1)).await.unwrap().id
+        };
+        let (_, id) = tokio::join!(answer, play);
+        poll_until_ready(&e, id, 1).await;
+        // The torrent lists the files in the order the directory gave them.
+        let read = read_whole(&e, id, 1).await;
+        assert!(
+            contents.contains(&read),
+            "{} bytes of neither file",
+            read.len()
+        );
+        assert!(
+            !e.file_is_selected(id, 0),
+            "only the episode that was asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_look_up_nobody_answers_is_not_a_play_that_failed() {
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        let magnet = format!("magnet:?xt=urn:btih:{}", "ab".repeat(20));
+        e.look_up(&magnet).await;
+        e.look_up("not a magnet").await;
+        assert!(e.looked_up(&magnet).await.is_none());
+        assert!(!magnet_is_cooling_down(&e.dead_magnets, &magnet));
+        assert_eq!(std::fs::read_dir(client.path()).unwrap().count(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

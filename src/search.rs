@@ -3742,6 +3742,23 @@ pub fn race_candidate_is_not_a_downgrade(candidate_title: &str, chosen_title: &s
     }
 }
 
+/// Is `other` the same picture as `pick`, so that whichever opens first may be played?
+///
+/// The same resolution, and between three quarters and one and a half times its bytes once
+/// the codec is counted. A copy that plays only by hand is nobody's equal.
+pub(crate) fn is_an_equal_release(other: &TorrentResult, pick: &TorrentResult) -> bool {
+    if other.plays_only_by_hand()
+        || resolution_tier(&other.title) != resolution_tier(&pick.title)
+        || pixels_for_res_tier(resolution_tier(&pick.title)).is_none()
+    {
+        return false;
+    }
+    match (weighted_bytes(other), weighted_bytes(pick)) {
+        (Some(o), Some(p)) => (0.75..=1.5).contains(&(o / p)),
+        _ => false,
+    }
+}
+
 /// Bytes per pixel for a release: size divided by the pixels its resolution
 /// implies. Runtime cancels out because every candidate in one search is the same
 /// minutes, so this is a clean proxy for bits-per-pixel-per-frame — which is what
@@ -6552,6 +6569,41 @@ mod tests {
         let mut r = make_sized(id, title, seeds, size);
         r.file_index = file_index;
         r
+    }
+
+    #[test]
+    fn only_the_same_picture_is_an_equal_release() {
+        let pick = make_sized(1, "Film.2024.2160p.WEB-DL.HEVC.mkv", 30, "10 GB");
+        let equal =
+            |title: &str, size: &str| is_an_equal_release(&make_sized(2, title, 30, size), &pick);
+        assert!(equal("Film.2024.2160p.WEB.x265-GRP.mkv", "8 GB"));
+        assert!(equal("Film.2024.2160p.WEB.x265-GRP.mkv", "14 GB"));
+        assert!(
+            !equal("Film.2024.2160p.WEB.x265-GRP.mkv", "5.6 GB"),
+            "starved"
+        );
+        assert!(
+            !equal("Film.2024.2160p.REMUX.HEVC.mkv", "40 GB"),
+            "four times the bytes to wait for"
+        );
+        assert!(
+            !equal("Film.2024.1080p.WEB.x265-GRP.mkv", "10 GB"),
+            "fewer pixels"
+        );
+        assert!(
+            !equal("Film.2024.WEB.x265-GRP.mkv", "10 GB"),
+            "resolution unknown"
+        );
+        assert!(
+            !equal("Film.2024.2160p.WEB.x265-GRP.mkv", "?"),
+            "size unknown"
+        );
+        let mut other_film = make_sized(3, "Film.2024.2160p.WEB.x265-GRP.mkv", 90, "10 GB");
+        other_film.other_year = Some(1998);
+        assert!(
+            !is_an_equal_release(&other_film, &pick),
+            "plays only by hand"
+        );
     }
 
     fn make_sized(id: usize, title: &str, seeds: u32, size: &str) -> TorrentResult {

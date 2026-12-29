@@ -96,6 +96,8 @@ pub struct ServerState {
     /// Result ids whose source race has already been run, so a ~1.5s poll cannot start a
     /// fresh race on every tick.
     pub vlc_raced: Mutex<HashSet<usize>>,
+    /// The release running beside a slow pick, by the pick's torrent and file.
+    pub vlc_rivals: Mutex<HashMap<(u32, u32), Rival>>,
     /// In-flight torrent starts, keyed by magnet. See `begin_or_poll_start`.
     pub starts: Mutex<HashMap<String, StartRecord>>,
     /// 2026-09-05: episode keys with no English subtitle anywhere, and when that was
@@ -683,6 +685,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         vlc_buffer_progress: Mutex::new(HashMap::new()),
         vlc_intents: Mutex::new(HashMap::new()),
         vlc_raced: Mutex::new(HashSet::new()),
+        vlc_rivals: Mutex::new(HashMap::new()),
         starts: Mutex::new(HashMap::new()),
         sub_warmed: Mutex::new(HashSet::new()),
         sub_missing: Mutex::new(HashMap::new()),
@@ -2009,16 +2012,17 @@ fn vlc_opening_ready(
     finished: bool,
     ends_present: bool,
     opening_complete: bool,
-    healthy_cushion: bool,
+    early_opening: bool,
 ) -> bool {
-    finished || (ends_present && (opening_complete || healthy_cushion))
+    finished || (ends_present && (opening_complete || early_opening))
 }
 
 #[derive(Debug)]
 pub struct BufferProgress {
     high_water: u64,
     downloaded_high_water: u64,
-    healthy_since: Option<(Instant, u64)>,
+    /// What had arrived at each poll of the last few seconds.
+    arrivals: std::collections::VecDeque<(Instant, u64)>,
     advanced_at: Instant,
     polled_at: Instant,
     logged: Option<(u64, bool)>,
@@ -2033,7 +2037,7 @@ impl BufferProgress {
         Self {
             high_water: bytes,
             downloaded_high_water: downloaded,
-            healthy_since: None,
+            arrivals: Default::default(),
             advanced_at: now,
             polled_at: now,
             logged: None,
@@ -2053,17 +2057,72 @@ impl BufferProgress {
         self.polled_at = now;
         now.duration_since(self.advanced_at).as_secs() >= 90
     }
-    fn healthy(&mut self, downloaded: u64, speed: u64, bitrate: u64, now: Instant) -> bool {
-        let needed = bitrate as f64 / 8.0 * 1.2;
-        if bitrate == 0 || (speed as f64) < needed {
-            self.healthy_since = None;
-            return false;
+    /// Bytes per second that arrived over at least the last `secs`, or None before this wait
+    /// has lasted that long. Measured from what the polls saw arrive, never from what was on
+    /// disk already.
+    fn delivery(&self, secs: f64, now: Instant) -> Option<f64> {
+        let (last, end) = *self.arrivals.back()?;
+        let (from, start) = *self
+            .arrivals
+            .iter()
+            .rev()
+            .find(|(at, _)| now.duration_since(*at).as_secs_f64() >= secs)?;
+        let took = last.duration_since(from).as_secs_f64();
+        (took > 0.0).then(|| end.saturating_sub(start) as f64 / took)
+    }
+    fn record_arrival(&mut self, downloaded: u64, now: Instant) {
+        self.arrivals.push_back((now, downloaded));
+        while self.arrivals.len() > 2
+            && now.duration_since(self.arrivals[1].0) >= std::time::Duration::from_secs(8)
+        {
+            self.arrivals.pop_front();
         }
-        let (since, baseline) = *self.healthy_since.get_or_insert((now, downloaded));
-        let elapsed = now.duration_since(since).as_secs_f64();
-        elapsed >= 6.0 && downloaded.saturating_sub(baseline) as f64 / elapsed >= needed
+    }
+    /// May VLC open before the whole opening is here? Only on measured delivery, and the
+    /// faster it is, the less has to be here first (`EARLY_OPENINGS`).
+    fn early_opening(&self, opening: u64, bitrate: u64, now: Instant) -> bool {
+        let video = bitrate as f64 / 8.0;
+        bitrate > 0
+            && EARLY_OPENINGS.iter().any(|e| {
+                opening as f64 >= (e.video_secs * video).max(e.at_least as f64)
+                    && self
+                        .delivery(e.measured_secs, now)
+                        .is_some_and(|rate| rate >= e.times_bitrate * video)
+            })
     }
 }
+
+/// One way for VLC to open early: the video arrives at `times_bitrate` its own bitrate over
+/// `measured_secs`, and `video_secs` of it (and `at_least` bytes) are here from the start.
+struct EarlyOpening {
+    measured_secs: f64,
+    times_bitrate: f64,
+    video_secs: f64,
+    at_least: u64,
+}
+/// Replayed on 12 recorded starts (2026-12-30): these opened 2 to 8 s sooner than the last
+/// row alone, and none ran dry in the half minute that was recorded. VLC takes about 2 s to
+/// start and buffers 3 s itself, which is why 3 s of video is the floor.
+const EARLY_OPENINGS: [EarlyOpening; 3] = [
+    EarlyOpening {
+        measured_secs: 1.5,
+        times_bitrate: 2.0,
+        video_secs: 3.0,
+        at_least: 4 * 1024 * 1024,
+    },
+    EarlyOpening {
+        measured_secs: 3.0,
+        times_bitrate: 1.5,
+        video_secs: 8.0,
+        at_least: 8 * 1024 * 1024,
+    },
+    EarlyOpening {
+        measured_secs: 6.0,
+        times_bitrate: 1.2,
+        video_secs: 20.0,
+        at_least: 16 * 1024 * 1024,
+    },
+];
 
 pub fn vlc_stall_gate_secs(total_bytes: u64) -> u64 {
     if total_bytes > 8_000_000_000 {
@@ -2164,6 +2223,176 @@ async fn maybe_race_sources_for_vlc(state: &SharedState, rid: usize) -> Option<u
         );
     }
     Some(winner_id)
+}
+
+/// How long a pick may wait for its first piece before an equally good release is started
+/// beside it. With peers that deliver, the first piece came within 3 s of the start.
+const RIVAL_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// A rival nobody has asked about for this long is stopped: the wait it served is over.
+const RIVAL_UNATTENDED: std::time::Duration = std::time::Duration::from_secs(10);
+/// What a rival must have in a row from its start before the wait moves to it.
+const RIVAL_OPENING: u64 = 8 * 1024 * 1024;
+
+/// A second release started beside a slow pick (a hedged request, as in "The Tail at Scale").
+#[derive(Clone)]
+pub struct Rival {
+    /// None: there is no equal, or this wait is itself the result of a switch.
+    release: Option<(usize, String, Option<u32>)>,
+    asked: Instant,
+}
+
+/// The result an unlucky pick may be traded for, chosen by seeds among its equals
+/// (`search::is_an_equal_release`). Never one ranked above the pick: that one was passed over.
+fn rival_for(
+    results: &[crate::search::TorrentResult],
+    id: usize,
+) -> Option<&crate::search::TorrentResult> {
+    let pick = results.iter().find(|r| r.id == id)?;
+    results
+        .iter()
+        .filter(|r| r.id > id && !r.magnet.is_empty() && r.info_hash != pick.info_hash)
+        .filter(|r| crate::search::is_an_equal_release(r, pick))
+        .max_by_key(|r| (r.seeds, std::cmp::Reverse(r.id)))
+}
+
+/// The result to move this wait to, once its rival has its opening while the pick has not.
+///
+/// The race above fires only for a pick with no bytes, no peers and no speed: the switch it
+/// made on a seed count, or on whoever moved first, once traded a good picture for a starved
+/// one (2026-09-06). This one runs both and compares what has arrived, and only between
+/// releases of the same picture.
+async fn rival_that_opens_first(
+    state: &SharedState,
+    id: usize,
+    pin: VlcPin<'_>,
+    (tid, fi): (u32, u32),
+    opening: u64,
+    waited: std::time::Duration,
+) -> Option<usize> {
+    if !state.config.race_sources_enabled {
+        return None;
+    }
+    let known = {
+        let mut rivals = lock_recover(&state.vlc_rivals);
+        rivals.get_mut(&(tid, fi)).map(|r| {
+            r.asked = Instant::now();
+            r.clone()
+        })
+    };
+    let rival = match known {
+        Some(r) => r,
+        None => {
+            if waited < RIVAL_AFTER || opening > 0 {
+                return None;
+            }
+            let search = vlc_search(state, pin)?;
+            let release =
+                rival_for(&search.results, id).map(|r| (r.id, r.magnet.clone(), r.file_index));
+            if let Some((rid, _, _)) = &release {
+                tracing::info!(
+                    "vlc: result #{id} has nothing of its opening after {}s, starting result #{rid} beside it",
+                    waited.as_secs()
+                );
+            }
+            let rival = Rival {
+                release,
+                asked: Instant::now(),
+            };
+            lock_recover(&state.vlc_rivals).insert((tid, fi), rival.clone());
+            if rival.release.is_some() {
+                tokio::spawn(stop_unattended_rival(state.clone(), (tid, fi)));
+            }
+            rival
+        }
+    };
+    let (rid, magnet, rfi) = rival.release?;
+    let StartState::Ready(rtid) = begin_or_poll_start(state, &magnet, rfi) else {
+        return None;
+    };
+    let rfi = rfi.unwrap_or(0);
+    let engine = &state.torrent_engine;
+    engine.hold_opening(rtid, rfi as usize);
+    let (have, target) = engine.startup_buffer(rtid, rfi as usize).await;
+    if have < RIVAL_OPENING.min(target).max(1)
+        || have <= opening.saturating_mul(2)
+        || !engine.ends_present(rtid, rfi as usize).await
+    {
+        return None;
+    }
+    tracing::info!(
+        "vlc: result #{rid} has {} MiB of its opening, result #{id} has {}: switching",
+        have / 1048576,
+        opening / 1048576
+    );
+    {
+        let mut rivals = lock_recover(&state.vlc_rivals);
+        rivals.remove(&(tid, fi));
+        rivals.insert(
+            (rtid, rfi),
+            Rival {
+                release: None,
+                asked: Instant::now(),
+            },
+        );
+    }
+    stop_torrent(state, tid, false).await;
+    Some(rid)
+}
+
+/// The pick opened, or the wait is over: stop what ran beside it. Its bytes stay on disk.
+fn drop_rival(state: &SharedState, tid: u32) {
+    let dropped: Vec<Rival> = {
+        let mut rivals = lock_recover(&state.vlc_rivals);
+        let keys: Vec<(u32, u32)> = rivals.keys().filter(|k| k.0 == tid).copied().collect();
+        keys.iter().filter_map(|k| rivals.remove(k)).collect()
+    };
+    for (_, magnet, _) in dropped.into_iter().filter_map(|r| r.release) {
+        tokio::spawn(stop_once_started(state.clone(), magnet, tid));
+    }
+}
+
+/// Stop the torrent of a dropped rival, also when its start is still being answered. Ends with
+/// that start, which METADATA_TIMEOUT bounds.
+async fn stop_once_started(state: SharedState, magnet: String, pick: u32) {
+    loop {
+        let cell = lock_recover(&state.starts)
+            .get(&magnet)
+            .map(|(cell, _)| cell.clone());
+        let started = cell.map(|c| lock_recover(&c).clone());
+        match started {
+            Some(StartState::Ready(tid)) => {
+                let wanted = tid == pick || lock_recover(&state.vlc_torrents).contains(&tid);
+                if !wanted {
+                    stop_torrent(&state, tid, false).await;
+                }
+                return;
+            }
+            Some(StartState::InFlight) => {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Some(StartState::Failed(_)) | None => return,
+        }
+    }
+}
+
+/// Ends with the wait: when the rival was dropped or won, or `RIVAL_UNATTENDED` after the last
+/// poll, which is how a cancelled wait looks from here.
+async fn stop_unattended_rival(state: SharedState, key: (u32, u32)) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let asked = lock_recover(&state.vlc_rivals).get(&key).map(|r| r.asked);
+        match asked {
+            None => return,
+            Some(at) if at.elapsed() > RIVAL_UNATTENDED => {
+                tracing::info!(
+                    "vlc: nobody waits any more, stopping the release beside torrent {}",
+                    key.0
+                );
+                return drop_rival(&state, key.0);
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 /// "Is the torrent worker still alive?" check used by the post-playback
@@ -2485,6 +2714,9 @@ async fn handle_search(
             }
             // Save results so `play <N>` can reference them
             AppState::save_last_search(&state.state_dir, &result);
+            if params.target.is_some() {
+                look_up_likely_plays(&state, &result.results);
+            }
             let mut body =
                 serde_json::to_value(result).unwrap_or(json!({"error": "serialize failed"}));
             // Off the home network an unasked search means Saver; the page has
@@ -2525,6 +2757,24 @@ async fn handle_search(
             AppState::save_last_search(&state.state_dir, &empty);
             Json(json!({"error": e.to_string()}))
         }
+    }
+}
+
+/// How many results are looked up when a list is shown: the one the play button takes, and
+/// two more.
+const LOOK_UP_AHEAD: usize = 3;
+
+/// Ask the swarm about the likeliest plays of a list while it is being read. That takes 1 to
+/// 5 s of a play otherwise. Descriptions only, never video (`TorrentEngine::look_up`).
+fn look_up_likely_plays(state: &SharedState, results: &[crate::search::TorrentResult]) {
+    let likely = results
+        .iter()
+        .filter(|r| !r.magnet.is_empty() && !r.plays_only_by_hand())
+        .take(LOOK_UP_AHEAD);
+    for r in likely {
+        let (engine, magnet) = (state.torrent_engine.clone(), r.magnet.clone());
+        // Ends by itself: one question to the swarm, bounded inside.
+        tokio::spawn(async move { engine.look_up(&magnet).await });
     }
 }
 
@@ -12946,7 +13196,7 @@ async fn handle_vlc_ready(
     // Readiness is about contiguous playable bytes and the container index,
     // not a percentage of the whole movie. A large encode must not wait for
     // 15% (often >1 GiB) when its verified opening cushion is already present.
-    let ends_ok = if finished || bytes >= 16 * 1024 * 1024 {
+    let ends_ok = if finished || bytes > 0 {
         finished
             || state
                 .torrent_engine
@@ -12965,7 +13215,7 @@ async fn handle_vlc_ready(
     };
     let opening_ok = opening_target > 0 && opening_bytes >= opening_target;
     let bitrate = probed.as_ref().map(|q| q.bitrate_bps).unwrap_or(0);
-    let (stalled, healthy) = {
+    let (stalled, early) = {
         let now = Instant::now();
         let mut progress = lock_recover(&state.vlc_buffer_progress);
         progress.retain(|_, p| now.duration_since(p.polled_at).as_secs() < 600);
@@ -12973,7 +13223,10 @@ async fn handle_vlc_ready(
             .entry((tid, file_index.unwrap_or(0)))
             .or_insert_with(|| BufferProgress::new(opening_bytes, bytes, now));
         let stalled = sample.stalled(opening_bytes, bytes, initializing, now);
-        let healthy = !initializing && sample.healthy(bytes, speed, bitrate, now);
+        if !initializing {
+            sample.record_arrival(bytes, now);
+        }
+        let early = !initializing && sample.early_opening(opening_bytes, bitrate, now);
         if !finished && !initializing && sample.worth_logging(opening_bytes, ends_ok) {
             tracing::info!(
                 "vlc opening: torrent {tid} after {elapsed}s has {:.0} of {:.0} MiB in a row from the start, end of file {}, {:.0} MiB in all, {peers} peers, {:.0} Mbit/s",
@@ -12984,13 +13237,11 @@ async fn handle_vlc_ready(
                 speed as f64 * 8.0 / 1e6
             );
         }
-        (stalled, healthy)
+        (stalled, early)
     };
-    // Proven delivery may launch with at least 20 seconds / 16 MiB contiguous.
-    // It must still have the container ends; claimed seed counts never qualify.
-    let optimistic =
-        healthy && opening_bytes >= (bitrate / 8).saturating_mul(20).max(16 * 1024 * 1024);
-    let ready = vlc_opening_ready(finished, ends_ok, opening_ok, optimistic);
+    // The container ends must be here whichever way the opening counts as enough; claimed
+    // seed counts never do.
+    let ready = vlc_opening_ready(finished, ends_ok, opening_ok, early);
     // The resumed-from-disk half of the two gates above: same verdicts, applied only
     // when what is on disk cannot open the episode.
     if !judge_now && !ready {
@@ -13017,6 +13268,28 @@ async fn handle_vlc_ready(
     if !ready && !initializing && stalled {
         return Json(json!({"ready": false, "dead": true,
             "phase": "source stopped delivering", "pct": (frac * 100.0) as u32}));
+    }
+    // A slow first piece says nothing about the other releases, so an equally good one is
+    // started beside this one and the wait moves to whichever opens first.
+    let fi = file_index.unwrap_or(0);
+    if ready {
+        drop_rival(&state, tid);
+    } else if !initializing {
+        let waited = first.elapsed();
+        if let Some(winner) = rival_that_opens_first(
+            &state,
+            id,
+            VlcPin::from_query(&pin),
+            (tid, fi),
+            opening_bytes,
+            waited,
+        )
+        .await
+        {
+            return Json(json!({
+                "ready": false, "pct": 0, "switch_to": winner, "phase": "better source found",
+            }));
+        }
     }
     let open_pct = opening_progress_pct(opening_bytes, opening_target, ends_ok, ready);
     let wait_reason = if ready {
@@ -19677,25 +19950,73 @@ mod opening_progress_tests {
             start + Duration::from_secs(390)
         ));
     }
+    /// Polls four times a second for `secs`, with `rate` bytes a second arriving.
+    fn arriving(on_disk: u64, rate: f64, secs: f64) -> (BufferProgress, Instant) {
+        let start = Instant::now();
+        let mut p = BufferProgress::new(0, on_disk, start);
+        let mut now = start;
+        for i in 0..=(secs * 4.0) as u64 {
+            now = start + Duration::from_millis(i * 250);
+            p.record_arrival(on_disk + (rate * i as f64 / 4.0) as u64, now);
+        }
+        (p, now)
+    }
+
     #[test]
-    fn optimistic_launch_requires_measured_delivery_not_cached_bytes() {
-        let now = Instant::now();
-        let mut p = BufferProgress::new(0, 1_000_000_000, now);
-        assert!(!p.healthy(1_000_000_000, 1_200_000, 8_000_000, now));
-        assert!(!p.healthy(
-            1_000_000_000,
-            1_200_000,
-            8_000_000,
-            now + Duration::from_secs(6)
-        ));
-        assert!(p.healthy(
-            1_007_200_000,
-            1_200_000,
-            8_000_000,
-            now + Duration::from_secs(6)
-        ));
-        assert!(!p.healthy(1_007_200_000, 0, 8_000_000, now + Duration::from_secs(7)));
-        assert!(!p.healthy(1_007_200_000, 1_200_000, 0, now + Duration::from_secs(8)));
+    fn a_slow_pick_gets_its_best_seeded_equal_beside_it() {
+        let r = |id: usize, title: &str, seeds: u32, size: &str| {
+            serde_json::from_value::<crate::search::TorrentResult>(json!({
+                "id": id, "title": title, "seeds": seeds, "size": size, "quality": "",
+                "source": "", "magnet": format!("magnet:?xt=urn:btih:{id:040}"),
+                "info_hash": format!("{id:040}"),
+            }))
+            .unwrap()
+        };
+        let mut list = vec![
+            r(1, "A.2160p.HEVC", 900, "10 GB"),
+            r(2, "B.2160p.HEVC", 20, "10 GB"),
+            r(3, "C.2160p.HEVC", 30, "9 GB"),
+            r(4, "D.2160p.HEVC", 80, "9 GB"),
+            r(5, "E.1080p.HEVC", 999, "9 GB"),
+        ];
+        let rival = |list: &[crate::search::TorrentResult], id| rival_for(list, id).map(|r| r.id);
+        assert_eq!(rival(&list, 2), Some(4), "never 1: he passed it over");
+        assert_eq!(rival(&list, 4), None, "a smaller picture is no equal");
+        list[3].info_hash = list[1].info_hash.clone();
+        assert_eq!(rival(&list, 2), Some(3), "the same torrent is no rival");
+        list[2].magnet.clear();
+        assert_eq!(rival(&list, 2), None);
+        assert_eq!(rival(&list, 9), None);
+    }
+
+    #[test]
+    fn vlc_opens_early_only_on_measured_delivery() {
+        // 20 Mbit/s of video: 2.5 MB is one second of it.
+        const BITRATE: u64 = 20_000_000;
+        const SEC: f64 = 2_500_000.0;
+        let secs = |n: f64| (n * SEC) as u64;
+        let opens = |times: f64, measured: f64, here: f64| {
+            let (p, now) = arriving(1_000_000_000, times * SEC, measured);
+            p.early_opening(secs(here), BITRATE, now)
+        };
+        assert!(opens(2.1, 2.0, 3.1), "fast: three seconds are enough");
+        assert!(!opens(2.1, 2.0, 2.0), "but not two");
+        assert!(
+            !opens(2.1, 1.0, 9.0),
+            "one second of delivery proves nothing"
+        );
+        assert!(!opens(1.6, 4.0, 5.0));
+        assert!(opens(1.6, 4.0, 8.1));
+        assert!(!opens(1.3, 7.0, 12.0));
+        assert!(opens(1.3, 7.0, 20.1));
+        assert!(!opens(0.9, 7.0, 21.0), "slower than the film plays");
+        assert!(!opens(0.0, 7.0, 21.0), "what lay on disk is no delivery");
+        let (p, now) = arriving(0, 9.0 * SEC, 7.0);
+        assert!(!p.early_opening(secs(21.0), 0, now), "bitrate unknown");
+        assert!(
+            !p.early_opening(3_000_000, 1_000_000, now),
+            "a tiny bitrate still needs a few megabytes"
+        );
     }
 }
 
