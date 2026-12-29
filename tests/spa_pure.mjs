@@ -40,7 +40,7 @@ function extract(name) {
   throw new Error(`unbalanced braces extracting ${name}()`);
 }
 
-const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "shelfName", "splitShelves", "tvNext"];
+const NAMES = ["episodeUnaired", "episodeWaitNote", "searchQueryFor", "statusTone", "noteAgeDays", "fmtRuntime", "prettyEp", "shelfName", "splitShelves", "tvNext", "epCode", "seriesStep", "liftBy"];
 const bodies = NAMES.map(extract).join("\n");
 const api = new Function(`${bodies}\nreturn {${NAMES.join(",")}};`)();
 
@@ -51,6 +51,18 @@ const eq = (got, want, what) => {
   console.log(`  ${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : ` — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
 };
 
+// --- seriesStep: which episode the search card of a series offers next ----------------
+{
+  eq(api.epCode(1, 4), "S01E04", "episode code is padded");
+  const next = { episode: "S01E05", name: "Shadow Warrior" };
+  eq(api.seriesStep({ next }, "S01E04"), { episode: "S01E05", text: "Next for you: S01E05 · Shadow Warrior" }, "next episode by name");
+  eq(api.seriesStep({ next }, "S01E05"), null, "the episode on the card is not offered again");
+  eq(api.seriesStep({ next, resume: { episode: "S01E05", pct: 25 } }, "S01E04").text, "Continue S01E05 · 25% in", "an unfinished episode comes first");
+  eq(api.seriesStep({ next: null, resume: null }, "S01E08"), null, "caught up: nothing to offer");
+  eq(api.liftBy(700, 460, 500), 240, "a covered button is lifted clear of the panel");
+  eq(api.liftBy(400, 460, 500), 0, "a button already clear does not move the page");
+  eq(api.liftBy(700, 300, 150), 150, "never lifted under the header");
+}
 // --- splitShelves: named shelves on To Watch, films and series ----------------------
 {
   const got = api.splitShelves(

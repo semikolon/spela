@@ -42,6 +42,12 @@ The watched ledger and resume positions live in `state.json`, not a separate
    seen titles. The former collapsed Watched section on To-Watch has moved to Rewatch;
    keeping seen titles discoverable is what makes mistaken marks recoverable.
    Detail: CLAUDE.md Hard-Won "To-Watch hides a SERIES only past 3 distinct watched episodes".
+   **The search page marks the episode on the card.** A bare show title files the whole show
+   as watched and moves no progress, so only To Watch and the picks send one; the card of a
+   series sends `Ahsoka S01E04`, and offers the next or unfinished episode from
+   `GET /show-progress`. `POST /watched-remove` undoes at the same level it is asked at: a
+   title naming an episode takes that episode alone, a bare title everything, and
+   `whole_show_only` the show-level mark while the episodes stay.
 
 2b. **Followed-shows "New Episodes" tracker — ✅ SHIPPED (2026-07-28→29, v3.19).**
    **Progress model reworked v3.20 (2026-08-02): unified into the watch-ledger as the

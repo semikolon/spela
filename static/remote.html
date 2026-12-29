@@ -254,7 +254,16 @@
     color:var(--fg);padding:.55rem .8rem;font-size:.9rem;cursor:pointer;transition:transform .06s,border-color .1s}
   .followbtn:active{transform:scale(.97)} .followbtn:disabled{opacity:.5}
   .followbtn.on{color:var(--good);border-color:var(--good);background:rgba(55,200,122,.1)}
-  .epname{color:var(--dim);font-size:.9rem;margin-top:.15rem}
+  /* Under a series' buttons: the episode that comes next for this viewer. */
+  .serstep{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin:.55rem .7rem 0}
+  .serstep:empty{display:none}
+  .serstep .followbtn{min-height:44px;text-align:left}
+  .serstep .whole{color:var(--dim);font-size:.85rem}
+  .detail .body>.serstep{margin:.65rem 0 0}
+  .thead{display:flex;flex-wrap:wrap;align-items:baseline;gap:.1rem .7rem;font-size:1.02rem;line-height:1.3}
+  .thead .t,.thead .se,.thead .epname{font-size:inherit;line-height:inherit;min-width:0;overflow-wrap:anywhere}
+  .thead .se{font-weight:600;color:var(--fg);opacity:.78;white-space:nowrap}
+  .thead .epname{color:var(--dim);font-weight:500}
   .airinfo{color:var(--dim);font-size:.82rem;margin-top:.25rem;opacity:.8}
   .airs{color:var(--accent2);font-weight:600;font-size:.95rem;padding:.55rem 0}
   /* 2026-07-13: "Rotten Tomatoes →" read-more link on the search detail card.
@@ -309,6 +318,8 @@
     .detail .card>.body{display:flex;flex-direction:column;align-items:flex-start;min-width:0}
     .detail .body>.meta{padding:0}
     .detail .body>.meta .t{font-size:1.2rem;-webkit-line-clamp:3}
+    .detail .body>.meta .thead{font-size:1.35rem}
+    .detail .body>.meta .thead .t{font-size:inherit}
     .detail .body>.play{margin:.75rem 0 0;max-width:260px}
     .detail .body>.ondisk{margin:.65rem 0 0}
     .detail .body>.camnote{margin:.65rem 0 0}
@@ -661,7 +672,7 @@
   .spin{width:34px;height:34px}
   .banner{min-height:52px;font-size:.95rem}
   .banner button{min-height:40px;padding:.45rem 1rem}
-  main{padding-bottom:9rem}
+  main{padding-bottom:max(9rem,calc(var(--cover,0px) + 1.5rem))}   /* --cover: watchBottomCover */
   /* Toast with an inline action (the ✓ Undo). The action must be a real
      touch target, so the toast grows a flex row rather than staying text-only. */
   .toast{display:flex;align-items:center;gap:.85rem}
@@ -876,6 +887,19 @@
      the quality buttons can keep a 44px touch width, and the quality segment
      drops to a third, full-width row where they cannot (that is what the 184px
      basis decides). Scoped to .searchbar: .seg is used by other views. */
+  /* Seven labelled tabs, the badge and the target need about 1170px; in a narrower window
+     they pushed the target button past the right edge. Icons then, with the label on the
+     open tab as long as it fits. */
+  @media (min-width:561px) and (max-width:760px){
+    nav a.on .lbl,.brand small,#tgtLabel{display:none}
+    nav a.on .lu,.tgt .lu{margin-right:0}
+  }
+  @media (min-width:561px) and (max-width:1220px){
+    nav a:not(.on) .lbl{display:none}
+    nav a:not(.on) .lu{margin-right:0}
+    .searchbar{flex-wrap:wrap}
+    .searchbar input{flex:1 1 320px}
+  }
   @media (max-width:560px){
     .searchbar{flex-wrap:wrap}
     .searchbar input{flex:1 1 100%}
@@ -2330,11 +2354,16 @@ function posterCard({poster,title,year,cta,onPlay,sources,onMarkWatched,rtTitle,
   const body=el("div",{className:"body"}); c.appendChild(body);
   const m=el("div",{className:"meta"});
   const tEl=el("div",{className:"t",textContent:title||"Untitled"});
-  if(seLabel) tEl.appendChild(el("span",{className:"se",textContent:seLabel}));
-  m.appendChild(tEl);
+  // Series: show, "Season 1 Episode 4" and the episode's title share one line at one
+  // size, each wrapping as a whole when the card is too narrow for all three.
+  if(seLabel){
+    const head=el("div",{className:"thead"});
+    head.append(tEl, el("div",{className:"se",textContent:seLabel}));
+    if(epName) head.appendChild(el("div",{className:"epname",textContent:epName}));
+    m.appendChild(head);
+  }else m.appendChild(tEl);
   if(year) m.appendChild(el("div",{className:"y",textContent:year}));
   if(packCount) m.appendChild(el("div",{className:"packn",textContent:`${packCount} episodes`}));
-  if(epName) m.appendChild(el("div",{className:"epname",textContent:epName}));
   if(airInfo) m.appendChild(el("div",{className:"airinfo",textContent:airInfo}));
   body.appendChild(m);
   // metadata detail line (year-range · genres · runtime · rating), below the
@@ -3207,8 +3236,8 @@ async function runSearch(q){
   // "Season N Episode M" tag shows in the loading skeleton BEFORE the /search
   // round-trip returns (server d.searching stays authoritative for the final card).
   const seGuess=seFromQuery(q);
-  const tSkel=seGuess?`<span class="se">${seGuess}</span>`:"&nbsp;";
-  out.innerHTML=`<div class="detail skeleton"><div class="card"><div class="poster"><div class="shimmer"></div></div><div class="meta"><div class="t">${tSkel}</div></div></div></div>`;
+  const tSkel=seGuess?`<div class="thead"><div class="se">${seGuess}</div></div>`:`<div class="t">&nbsp;</div>`;
+  out.innerHTML=`<div class="detail skeleton"><div class="card"><div class="poster"><div class="shimmer"></div></div><div class="meta">${tSkel}</div></div></div>`;
   // Send the toggle in BOTH directions. Sending only &movie=1 left TV mode looking
   // identical to saying nothing, so the server auto-detected and could return a film
   // of the same name (Furious, 2026-08-27).
@@ -3247,6 +3276,7 @@ async function runSearch(q){
       epName:se.name, airsNote:episodeUnaired(se)?"Airs "+fmtDate(se.air_date):"Awaiting sources", followBtn:fb, airInfo});
     grid.appendChild(card); out.innerHTML=""; out.appendChild(grid);
     fillDetailLine(card, show.title||"", true);
+    wireSeriesCard(card, show, se, !episodeUnaired(se));
     return;
   }
   // A film that is not out yet: the same card an unaired episode gets, with its date.
@@ -3260,6 +3290,7 @@ async function runSearch(q){
     return;
   }
   if(!res.length){ out.innerHTML=`<div class="state"><div class="big">No playable sources</div>Nothing found for “${esc(q)}”. Try the Movies / TV toggle.</div>`; return; }
+  const isSeries=!!(se && show.tmdb_id && show.seasons!=null);
   const grid=el("div",{className:"detail"});
   const card=posterCard({
     poster:show.poster_url, title:show.title||res[0].title, detailLine:true, seLabel,
@@ -3267,7 +3298,9 @@ async function runSearch(q){
     cta:"Play best source", sources:res,
     // No ▶ when the best source is marked: the card says there is no release yet.
     onPlay:noReleaseNotice(res)?undefined:()=>doPlay({result_id:playPickId(res)}, card),
-    onMarkWatched:()=>markWatched(show.title||res[0].title, show.imdb_id),
+    // A series marks the episode on the card (wireSeriesCard). Sent from here, the
+    // bare title would file the whole show as watched and move no episode.
+    onMarkWatched:isSeries?undefined:()=>markWatched(show.title||res[0].title, show.imdb_id),
     rtTitle:show.title||res[0].title, followBtn:fb, airInfo,
     // Just-aired episode → its swarm is still forming, so low/0 seed counts are
     // unreliable (2026-08-13: a "0 seeds" S04E04 streamed fine). Mark sources "🌱 new"
@@ -3276,6 +3309,72 @@ async function runSearch(q){
   });
   grid.appendChild(card); out.innerHTML=""; out.appendChild(grid);
   fillDetailLine(card, show.title||res[0].title, S.mode==="tv");
+  if(isSeries) wireSeriesCard(card, show, se, true);
+}
+
+function epCode(season,episode){
+  return "S"+String(season).padStart(2,"0")+"E"+String(episode).padStart(2,"0");
+}
+// The episode to offer beside the one on the card: an unfinished one first, else the
+// next after the furthest watched. Null when that is the episode already shown.
+function seriesStep(p,shown){
+  const r=p&&p.resume, n=p&&p.next;
+  if(r) return r.episode===shown?null
+    :{episode:r.episode, text:`Continue ${r.episode}`+(r.pct!=null?` · ${r.pct}% in`:"")};
+  if(n) return n.episode===shown?null
+    :{episode:n.episode, text:`Next for you: ${n.episode}`+(n.name?` · ${n.name}`:"")};
+  return null;
+}
+// The series half of the search card: mark or unmark the episode shown, and one button
+// to the episode that comes next for the viewer.
+async function wireSeriesCard(card, show, se, canMark){
+  const actions=card.querySelector(".actions");
+  if(!actions || !show.tmdb_id) return;
+  const code=epCode(se.season,se.episode);
+  const step=el("div",{className:"serstep"}); actions.after(step);
+  const mk=el("button",{className:"markw"});
+  let watched=false;
+  const paint=on=>{ watched=on; mk.classList.toggle("done",on);
+    mk.textContent=on?`✓ ${code} watched`:`✓ Mark ${code} watched`;
+    mk.title=on?"Tap to undo":""; mk.setAttribute("aria-pressed",on?"true":"false"); };
+  if(canMark){ paint(false); mk.disabled=true;
+    const play=actions.querySelector(".playicon");
+    if(play) play.after(mk); else actions.prepend(mk); }
+  const post=async(path,extra)=>{
+    try{ const r=await api(path,{method:"POST",body:{title:show.title+" "+code,imdb_id:show.imdb_id||"",...extra}});
+      if(r&&r.ok) return true; toast("Couldn’t save"); }
+    catch{ toast("spela unreachable"); }
+    return false; };
+  const refresh=async()=>{
+    const qs=new URLSearchParams({tmdb_id:show.tmdb_id,title:show.title||"",imdb_id:show.imdb_id||"",
+      season:se.season,episode:se.episode});
+    let p; try{ p=await api("/show-progress?"+qs); }catch{ p=null; }
+    // Without an answer the button can mark but not undo: a server too old for this
+    // endpoint would take the undo as "forget the whole show".
+    const known=!!p && typeof p.episode_watched==="boolean";
+    if(known) paint(p.episode_watched);
+    mk.disabled=!known && watched;
+    step.innerHTML="";
+    if(!known) return;
+    const nx=seriesStep(p,code);
+    if(nx){ const b=el("button",{className:"followbtn",textContent:nx.text+" →"});
+      b.onclick=()=>{ const q=show.title+" "+nx.episode; setMode("tv"); $("#q").value=q; S.search.q=q;
+        rememberSearchInUrl(q); runSearch(q); };
+      step.appendChild(b); }
+    if(p.whole_show){
+      step.appendChild(el("span",{className:"whole",textContent:"The whole show is marked watched"}));
+      const b=el("button",{className:"followbtn",textContent:"Undo"});
+      b.title="Removes the whole-show mark and keeps the episodes";
+      b.onclick=async()=>{ b.disabled=true;
+        if(await post("/watched-remove",{title:show.title,whole_show_only:true})){ toast("Whole-show mark removed"); await refresh(); }
+        else b.disabled=false; };
+      step.appendChild(b); }
+  };
+  mk.onclick=async()=>{ mk.disabled=true; const on=!watched;
+    if(await post(on?"/watched-add":"/watched-remove")){
+      paint(on); toast(on?`${code} marked watched`:`${code} unmarked`); await refresh(); }
+    else mk.disabled=false; };
+  await refresh();
 }
 
 // Build a Follow/Unfollow control for a search-result show — TV only (movies have
@@ -3365,6 +3464,30 @@ function iconizeStatic(){ document.querySelectorAll("[data-ic]").forEach(e=>{
    takeover. beginWarming shows the panel + stays put; success paths navigate to
    #/now themselves (now-playing is a full view, loading is not). */
 function showWarmPanel(){ const p=$("#warmpanel"); if(p) p.classList.add("on"); }
+// The loading panel and the now-bar lie over the bottom of the page. The page gets room
+// to scroll clear of them, and when the loading panel opens, "More sources" is lifted
+// above it: a slow start is exactly when another source is wanted. Only at the opening,
+// so the page never moves under someone who has scrolled since.
+function liftBy(bottom,limit,room){ return Math.max(0,Math.min(bottom-limit,room)); }
+(function watchBottomCover(){
+  const panel=$("#warmpanel"), bars=[panel,$("#nowbar")].filter(Boolean);
+  let openedAt=0, wasOpen=false;
+  const measure=()=>{
+    const cover=Math.max(0,...bars.map(b=>b.classList.contains("on")?b.offsetHeight:0));
+    document.documentElement.style.setProperty("--cover",cover+"px");
+    const open=panel.classList.contains("on");
+    if(open&&!wasOpen) openedAt=Date.now();
+    wasOpen=open;
+    const more=$("#searchOut .src-toggle");
+    if(!open || Date.now()-openedAt>1500 || !more || !more.offsetParent) return;
+    const box=more.getBoundingClientRect(), top=$("header").getBoundingClientRect().bottom;
+    const by=liftBy(box.bottom, innerHeight-panel.offsetHeight-12, box.top-top-12);
+    if(by>0) scrollBy({top:by});
+  };
+  // Page-lifetime observers: the page is their scope.
+  const sizes=new ResizeObserver(measure), classes=new MutationObserver(measure);
+  bars.forEach(b=>{ sizes.observe(b); classes.observe(b,{attributes:true,attributeFilter:["class"]}); });
+})();
 function hideWarmPanel(){ const p=$("#warmpanel"); if(p){ p.classList.remove("on"); p.classList.remove("wperr"); } }
 // Quality belongs to one source, never to the previous player or buffer attempt.
 function resetSourceQuality(source){

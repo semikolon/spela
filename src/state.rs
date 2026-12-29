@@ -311,6 +311,33 @@ impl Default for Preferences {
     }
 }
 
+/// Does this ledger row belong to the show? By IMDb id when both sides carry one,
+/// else by cleaned title. `title` may name an episode.
+fn ledger_row_is_show(w: &WatchedEntry, imdb_id: Option<&str>, title: &str) -> bool {
+    match (
+        imdb_id.filter(|s| !s.is_empty()),
+        w.imdb_id.as_deref().filter(|s| !s.is_empty()),
+    ) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => {
+            let row = w
+                .show
+                .clone()
+                .unwrap_or_else(|| crate::search::clean_title_for_tmdb(&w.title));
+            crate::following::clean_title(&row)
+                == crate::following::clean_title(&crate::search::clean_title_for_tmdb(title))
+        }
+    }
+}
+
+/// The (season, episode) a ledger row names; `None` for a film or a whole-show mark.
+fn ledger_episode(w: &WatchedEntry) -> Option<(u32, u32)> {
+    match crate::search::parse_episode_markers(&w.title) {
+        (_, Some(s), Some(e)) => Some((s, e)),
+        _ => None,
+    }
+}
+
 impl AppState {
     pub fn load(state_dir: &PathBuf) -> Self {
         let path = state_dir.join("state.json");
@@ -602,18 +629,48 @@ impl AppState {
         n
     }
 
-    /// Drop every ledger entry for a show/film, by cleaned title (case-insensitive).
-    /// Returns how many were removed. The counterpart to `mark_watched` — without it
-    /// a mis-marked title is unfixable from the remote, which is how a four-minute
-    /// sample of `Search Party` stayed "watched" for weeks.
-    pub fn unmark_watched(&mut self, title: &str) -> usize {
-        let target = crate::search::clean_title_for_tmdb(title).to_lowercase();
+    /// Undo a mark. A title naming an episode drops that episode alone; a bare show
+    /// or film title drops every entry it has. Returns how many were removed.
+    ///
+    /// Cleaning strips the `SxxExx`, so before the episode branch existed, undoing
+    /// "Ahsoka S01E04" would have erased every episode of the show.
+    pub fn unmark_watched(&mut self, imdb_id: Option<&str>, title: &str) -> usize {
         let before = self.watched.len();
+        if let (_, Some(s), Some(e)) = crate::search::parse_episode_markers(title) {
+            self.watched.retain(|w| {
+                !(ledger_row_is_show(w, imdb_id, title) && ledger_episode(w) == Some((s, e)))
+            });
+            return before - self.watched.len();
+        }
+        let target = crate::search::clean_title_for_tmdb(title).to_lowercase();
         self.watched.retain(|w| {
             let show = w.show.as_deref().map(|s| s.to_lowercase());
             let cleaned = crate::search::clean_title_for_tmdb(&w.title).to_lowercase();
             show.as_deref() != Some(target.as_str()) && cleaned != target
         });
+        before - self.watched.len()
+    }
+
+    /// Is THIS episode of this show in the ledger?
+    pub fn has_watched_episode(&self, imdb_id: Option<&str>, show: &str, se: (u32, u32)) -> bool {
+        self.watched
+            .iter()
+            .any(|w| ledger_episode(w) == Some(se) && ledger_row_is_show(w, imdb_id, show))
+    }
+
+    /// Is the show marked watched as a whole, by an entry that names no episode?
+    /// Such an entry hides the show from To Watch and says nothing about progress.
+    pub fn has_whole_show_mark(&self, imdb_id: Option<&str>, show: &str) -> bool {
+        self.watched
+            .iter()
+            .any(|w| ledger_episode(w).is_none() && ledger_row_is_show(w, imdb_id, show))
+    }
+
+    /// Drop the whole-show mark and keep every episode.
+    pub fn unmark_whole_show(&mut self, imdb_id: Option<&str>, show: &str) -> usize {
+        let before = self.watched.len();
+        self.watched
+            .retain(|w| ledger_episode(w).is_some() || !ledger_row_is_show(w, imdb_id, show));
         before - self.watched.len()
     }
 
@@ -697,32 +754,11 @@ impl AppState {
         follow_imdb: Option<&str>,
         follow_title: &str,
     ) -> Option<(u32, u32)> {
-        let want = crate::following::clean_title(follow_title);
-        let fi = follow_imdb.filter(|s| !s.is_empty());
-        let mut best: Option<(u32, u32)> = None;
-        for w in &self.watched {
-            let matched = match (fi, w.imdb_id.as_deref().filter(|s| !s.is_empty())) {
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => {
-                    let show_name = w
-                        .show
-                        .clone()
-                        .unwrap_or_else(|| crate::search::clean_title_for_tmdb(&w.title));
-                    crate::following::clean_title(&show_name) == want
-                }
-            };
-            if !matched {
-                continue;
-            }
-            let (_show, s, e) = crate::search::parse_episode_markers(&w.title);
-            if let (Some(s), Some(e)) = (s, e) {
-                match best {
-                    Some(b) if (s, e) <= b => {}
-                    _ => best = Some((s, e)),
-                }
-            }
-        }
-        best
+        self.watched
+            .iter()
+            .filter(|w| ledger_row_is_show(w, follow_imdb, follow_title))
+            .filter_map(ledger_episode)
+            .max()
     }
 
     /// Stage a Chromecast-detected completion for Fredrik to confirm (slice 5).
@@ -1458,7 +1494,7 @@ mod watched_threshold_tests {
             ("Silo S03E08", false),
         ]);
         assert!(app.hidden_watched_shows().contains("fargo"));
-        assert_eq!(app.unmark_watched("Fargo"), 3);
+        assert_eq!(app.unmark_watched(None, "Fargo"), 3);
         assert!(!app.hidden_watched_shows().contains("fargo"));
         // Untouched neighbours survive.
         assert_eq!(app.watched.len(), 1);
@@ -1467,8 +1503,44 @@ mod watched_threshold_tests {
     #[test]
     fn unmark_is_case_insensitive_and_reports_zero_for_a_miss() {
         let mut app = ledger(&[("Poor Things", false)]);
-        assert_eq!(app.unmark_watched("poor things"), 1);
-        assert_eq!(app.unmark_watched("Poor Things"), 0);
+        assert_eq!(app.unmark_watched(None, "poor things"), 1);
+        assert_eq!(app.unmark_watched(None, "Poor Things"), 0);
+    }
+
+    #[test]
+    fn undoing_one_episode_keeps_the_rest_of_the_show() {
+        let mut app = ledger(&[
+            ("Ahsoka S01E03", false),
+            ("Ahsoka S01E04", false),
+            ("Silo S01E04", false),
+        ]);
+        assert_eq!(app.unmark_watched(None, "ahsoka S01E04"), 1);
+        assert_eq!(app.derive_watched_through(None, "Ahsoka"), Some((1, 3)));
+        assert!(app.has_watched_episode(None, "Silo", (1, 4)));
+        // Nothing left at that episode: a second undo takes nothing else.
+        assert_eq!(app.unmark_watched(None, "Ahsoka S01E04"), 0);
+        assert_eq!(app.watched.len(), 2);
+    }
+
+    #[test]
+    fn a_whole_show_mark_is_separate_from_the_episodes() {
+        // What the search card's button wrote on a series before 2026-12-29.
+        let mut app = AppState::default();
+        let id = Some("tt13622776".to_string());
+        app.mark_watched_auto(id.clone(), "Ahsoka S01E03".into());
+        app.mark_watched_auto(id.clone(), "Ahsoka".into());
+        assert!(app.has_whole_show_mark(id.as_deref(), "Ahsoka"));
+        // It moves no progress, which is why the button seemed to do nothing.
+        assert_eq!(
+            app.derive_watched_through(id.as_deref(), "Ahsoka"),
+            Some((1, 3))
+        );
+        // A film of the same name, under its own id, is not this show.
+        app.mark_watched_auto(Some("tt0000001".into()), "Ahsoka".into());
+        assert_eq!(app.unmark_whole_show(id.as_deref(), "Ahsoka"), 1);
+        assert!(!app.has_whole_show_mark(id.as_deref(), "Ahsoka"));
+        assert!(app.has_watched_episode(id.as_deref(), "Ahsoka", (1, 3)));
+        assert_eq!(app.watched.len(), 2);
     }
 }
 

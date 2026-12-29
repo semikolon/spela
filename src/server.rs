@@ -935,6 +935,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         )
         .route("/following", get(handle_following))
         .route("/up-next", get(handle_up_next))
+        .route("/show-progress", get(handle_show_progress))
         .route("/following/mark", post(handle_following_mark))
         .route("/following/add", post(handle_following_add))
         .route("/following/remove", post(handle_following_remove))
@@ -6750,6 +6751,124 @@ async fn handle_up_next(
     )
 }
 
+#[derive(Deserialize)]
+struct ShowProgressParams {
+    tmdb_id: u64,
+    title: String,
+    imdb_id: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
+}
+
+/// Where the viewer is in one show, from the ledger and the unfinished plays.
+struct ShowProgress {
+    episode_watched: bool,
+    whole_show: bool,
+    watched_through: Option<(u32, u32)>,
+    /// First aired episode after the furthest watched one.
+    next: Option<(u32, u32)>,
+    /// An unfinished episode past the furthest watched one, with percent played.
+    resume: Option<((u32, u32), Option<u64>)>,
+}
+
+fn show_progress(
+    app: &AppState,
+    imdb_id: Option<&str>,
+    title: &str,
+    shown: Option<(u32, u32)>,
+    last_aired: Option<(u32, u32)>,
+    seasons: &[(u32, u32)],
+    seen_seasons: &[u32],
+) -> ShowProgress {
+    let watched_through = app.derive_watched_through(imdb_id, title);
+    let next = watched_through
+        .zip(last_aired)
+        .and_then(|(w, last)| next_unwatched_skipping(w, last, seasons, seen_seasons));
+    let resume = app
+        .in_progress_list()
+        .iter()
+        .filter(|e| {
+            same_series(
+                imdb_id,
+                &crate::search::clean_title_for_tmdb(title),
+                e.imdb_id.as_deref(),
+                &crate::search::clean_title_for_tmdb(e.show.as_deref().unwrap_or(&e.title)),
+            ) && !continue_entry_is_watched(app, e)
+        })
+        .filter_map(|e| {
+            let pct = e
+                .duration
+                .filter(|d| *d > 0.0)
+                .map(|d| (e.position / d * 100.0).clamp(0.0, 100.0).round() as u64);
+            Some(((e.season?, e.episode?), pct))
+        })
+        .filter(|(se, _)| watched_through.is_none_or(|w| *se > w))
+        .max_by_key(|(se, _)| *se);
+    ShowProgress {
+        episode_watched: shown.is_some_and(|se| app.has_watched_episode(imdb_id, title, se)),
+        whole_show: app.has_whole_show_mark(imdb_id, title),
+        watched_through,
+        next,
+        resume,
+    }
+}
+
+/// `GET /show-progress` — what the search card of a series needs: is the shown episode
+/// watched, and which one comes next for this viewer. Read-only; starts nothing.
+async fn handle_show_progress(
+    State(state): State<SharedState>,
+    Query(params): Query<ShowProgressParams>,
+) -> Json<Value> {
+    let status = state.search_engine.tv_status(params.tmdb_id).await;
+    let (last_aired, seasons) = match &status {
+        Some(st) => (
+            st.last_aired.as_ref().map(|(s, e, _, _)| (*s, *e)),
+            st.seasons.as_slice(),
+        ),
+        None => (None, &[][..]),
+    };
+    let seen_seasons = crate::following::load()
+        .shows
+        .into_iter()
+        .find(|s| s.tmdb_id == params.tmdb_id)
+        .map(|s| s.seen_seasons)
+        .unwrap_or_default();
+    let app = AppState::load(&state.state_dir);
+    let p = show_progress(
+        &app,
+        params.imdb_id.as_deref(),
+        &params.title,
+        params.season.zip(params.episode),
+        last_aired,
+        seasons,
+        &seen_seasons,
+    );
+    let next_name = match p.next {
+        Some((s, e)) => {
+            state
+                .search_engine
+                .episode_air(
+                    params.tmdb_id,
+                    params.imdb_id.as_deref(),
+                    &params.title,
+                    s,
+                    e,
+                )
+                .await
+                .0
+        }
+        None => String::new(),
+    };
+    let label = |(s, e): (u32, u32)| crate::following::fmt_se(s, e);
+    Json(json!({
+        "episode_watched": p.episode_watched,
+        "whole_show": p.whole_show,
+        "watched_through": p.watched_through.map(label),
+        "next": p.next.map(|se| json!({"episode": label(se), "name": next_name})),
+        "resume": p.resume.map(|(se, pct)| json!({"episode": label(se), "pct": pct})),
+    }))
+}
+
 /// Shared New-Episodes derivation for `/following` and the unified `/queue`.
 /// Returns (per-show JSON, most-new-first, total new-episode count). Progress
 /// DERIVES from the ledger (`app`), never a stored field.
@@ -9098,8 +9217,9 @@ async fn handle_watched_backfill_ids(State(state): State<SharedState>) -> Json<V
     }))
 }
 
-/// `POST /watched-remove` {title} — drop every ledger entry for a title, undoing a
-/// mis-mark. The ledger was append-only until now, so a title marked watched by a
+/// `POST /watched-remove` {title, imdb_id?, whole_show_only?} — undo a mark. A title
+/// naming an episode drops that episode alone, a bare title every entry it has, and
+/// `whole_show_only` the show-level mark while the episodes stay. The ledger was append-only until now, so a title marked watched by a
 /// stray tap (or by a completion check firing against a bad duration on a
 /// still-downloading file) could never be un-marked from the remote. Returns how
 /// many entries went. 2026-08-25.
@@ -9117,7 +9237,12 @@ async fn handle_watched_remove(
         return Json(json!({"ok": false, "error": "missing title"}));
     }
     let mut app = AppState::load(&state.state_dir);
-    let removed = app.unmark_watched(&title);
+    let imdb_id = body.get("imdb_id").and_then(|v| v.as_str());
+    let removed = if body["whole_show_only"].as_bool() == Some(true) {
+        app.unmark_whole_show(imdb_id, &title)
+    } else {
+        app.unmark_watched(imdb_id, &title)
+    };
     if removed > 0 {
         let _ = app.save(&state.state_dir);
     }
@@ -15410,6 +15535,42 @@ mod tests {
             poster_url: None,
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn show_progress_follows_the_episodes_and_not_a_whole_show_mark() {
+        let id = Some("tt13622776");
+        let own = || id.map(String::from);
+        let seasons = [(0, 3), (1, 8), (2, 8)];
+        let at = |app: &AppState, shown| {
+            show_progress(app, id, "Ahsoka", Some(shown), Some((1, 8)), &seasons, &[])
+        };
+        let mut app = AppState::default();
+        // Never started: nothing to continue.
+        let p = at(&app, (1, 1));
+        assert!(p.next.is_none() && p.resume.is_none() && !p.episode_watched);
+
+        app.mark_watched_auto(own(), "Ahsoka S01E03".into());
+        app.mark_watched_auto(own(), "Ahsoka".into());
+        let p = at(&app, (1, 4));
+        assert_eq!(p.next, Some((1, 4)));
+        assert!(p.whole_show && !p.episode_watched);
+
+        app.mark_watched_auto(own(), "Ahsoka S01E04".into());
+        let p = at(&app, (1, 4));
+        assert_eq!(p.next, Some((1, 5)));
+        assert!(p.episode_watched);
+
+        // An unfinished episode counts only past the furthest watched one.
+        app.save_position_smart(own(), Some("Ahsoka S01E02".into()), 600.0, Some(2400.0));
+        assert!(at(&app, (1, 4)).resume.is_none());
+        app.save_position_smart(own(), Some("Ahsoka S01E05".into()), 600.0, Some(2400.0));
+        assert_eq!(at(&app, (1, 4)).resume, Some(((1, 5), Some(25))));
+
+        // Caught up: the second season has not aired, so nothing is next.
+        app.mark_watched_auto(own(), "Ahsoka S01E08".into());
+        let p = at(&app, (1, 8));
+        assert!(p.next.is_none() && p.resume.is_none());
     }
 
     #[test]

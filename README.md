@@ -354,7 +354,7 @@ The CLI and the remote are both clients of the same HTTP API. Grouped, not exhau
 | Streaming | `/hls/master.m3u8` `/hls/playlist.m3u8` `/hls/{segment}` `/hls/init.mp4` `/hls_cache/{key}/{file}` `/stream/transcode` `/torrent/{id}/stream/{file_idx}` (loopback only) |
 | Library | `/library` `/library/files` `/library/vlc.m3u` |
 | Watch tracking | `/watched` `/watched-add` `/watched-remove` `/watched-rate` `/watched-backfill-ids` `/following` `/following/add` `/following/mark` `/following/remove` `/following/seen-seasons` `/continue/remove` `/pending-watched` `/pending-watched/resolve` |
-| Queue and picks | `/watchlist` `/recommendations` `/show-notes` `/queue` `/up-next` |
+| Queue and picks | `/watchlist` `/recommendations` `/show-notes` `/queue` `/up-next` `/show-progress` |
 | Chromecast | `/targets` `/cast-info` `/api/cast-config` `/api/position` `/api/position/reset` `/api/retry` `/api/seek-restart` `/cast-receiver.html` |
 | Other | `/history` `/config` |
 
