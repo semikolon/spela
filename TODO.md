@@ -20,9 +20,13 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
 
 A 25.8 GB source (about 69 Mbit/s) was added 22:20:37 and handed to VLC 22:24:17. The remote said *Filling the opening buffer* all
 the while. The link was not the limit: 7 GB had arrived by then, and 357 Mbit/s was measured minutes later with the peer port
-open and 39 peers coming in. So the pieces arrived somewhere else in the file than its opening. Look at whether the opening
-pieces are asked for first in `startup_buffer`'s range, and at `optimistic` in the readiness check: it needs a known bitrate and
-20 seconds in one piece, and a source this large may pass neither until the full target is filled.
+open and 39 peers coming in. Only the first 64 MB and the file's end were waited for, so the pieces arrived somewhere else in the file. The owner: *"That seems
+like we could've started the stream a bit quicker, right?"*
+
+**Likely cause, read in the code and not tested:** a piece is asked for first only while a reader is open on it. `startup_buffer`
+and `ends_present` open one for 750 and 400 ms at each poll and then drop it, so between polls the rest of the file competes on
+equal terms. To try: one reader held open on the opening and one on the end from the moment the source is added until both are
+in, and the time to ready measured on a large source before and after. A restart of the server is refused while something plays.
 
 ### ✅ RULED: VLC demotes Dolby Vision profile 5
 
