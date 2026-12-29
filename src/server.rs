@@ -96,8 +96,8 @@ pub struct ServerState {
     /// Result ids whose source race has already been run, so a ~1.5s poll cannot start a
     /// fresh race on every tick.
     pub vlc_raced: Mutex<HashSet<usize>>,
-    /// The release running beside a slow pick, by the pick's torrent and file.
-    pub vlc_rivals: Mutex<HashMap<(u32, u32), Rival>>,
+    /// The release running beside a slow pick, by the pick's magnet.
+    pub vlc_rivals: Mutex<HashMap<String, Rival>>,
     /// In-flight torrent starts, keyed by magnet. See `begin_or_poll_start`.
     pub starts: Mutex<HashMap<String, StartRecord>>,
     /// 2026-09-05: episode keys with no English subtitle anywhere, and when that was
@@ -2265,16 +2265,16 @@ async fn rival_that_opens_first(
     state: &SharedState,
     id: usize,
     pin: VlcPin<'_>,
-    (tid, fi): (u32, u32),
     opening: u64,
     waited: std::time::Duration,
 ) -> Option<usize> {
     if !state.config.race_sources_enabled {
         return None;
     }
+    let pick = magnet_of(state, id, pin)?;
     let known = {
         let mut rivals = lock_recover(&state.vlc_rivals);
-        rivals.get_mut(&(tid, fi)).map(|r| {
+        rivals.get_mut(&pick).map(|r| {
             r.asked = Instant::now();
             r.clone()
         })
@@ -2298,9 +2298,9 @@ async fn rival_that_opens_first(
                 release,
                 asked: Instant::now(),
             };
-            lock_recover(&state.vlc_rivals).insert((tid, fi), rival.clone());
+            lock_recover(&state.vlc_rivals).insert(pick.clone(), rival.clone());
             if rival.release.is_some() {
-                tokio::spawn(stop_unattended_rival(state.clone(), (tid, fi)));
+                tokio::spawn(stop_unattended_rival(state.clone(), pick.clone()));
             }
             rival
         }
@@ -2326,34 +2326,63 @@ async fn rival_that_opens_first(
     );
     {
         let mut rivals = lock_recover(&state.vlc_rivals);
-        rivals.remove(&(tid, fi));
+        rivals.remove(&pick);
         rivals.insert(
-            (rtid, rfi),
+            magnet.clone(),
             Rival {
                 release: None,
                 asked: Instant::now(),
             },
         );
     }
-    stop_torrent(state, tid, false).await;
+    tokio::spawn(stop_once_started(state.clone(), pick, rtid));
     Some(rid)
 }
 
-/// The pick opened, or the wait is over: stop what ran beside it. Its bytes stay on disk.
-fn drop_rival(state: &SharedState, tid: u32) {
-    let dropped: Vec<Rival> = {
-        let mut rivals = lock_recover(&state.vlc_rivals);
-        let keys: Vec<(u32, u32)> = rivals.keys().filter(|k| k.0 == tid).copied().collect();
-        keys.iter().filter_map(|k| rivals.remove(k)).collect()
-    };
-    for (_, magnet, _) in dropped.into_iter().filter_map(|r| r.release) {
-        tokio::spawn(stop_once_started(state.clone(), magnet, tid));
+/// The answer that moves the wait to another result; the remote follows it.
+fn better_source(id: usize) -> Json<Value> {
+    Json(json!({
+        "ready": false, "pct": 0, "switch_to": id, "phase": "better source found",
+    }))
+}
+
+fn magnet_of(state: &SharedState, id: usize, pin: VlcPin<'_>) -> Option<String> {
+    let search = vlc_search(state, pin)?;
+    let pick = search.results.into_iter().find(|r| r.id == id)?;
+    (!pick.magnet.is_empty()).then_some(pick.magnet)
+}
+
+/// The pick opened: stop what ran beside it. Its bytes stay on disk.
+fn drop_rival(state: &SharedState, id: usize, pin: VlcPin<'_>) {
+    if lock_recover(&state.vlc_rivals).is_empty() {
+        return;
+    }
+    if let Some(pick) = magnet_of(state, id, pin) {
+        drop_rival_of(state, &pick);
     }
 }
 
-/// Stop the torrent of a dropped rival, also when its start is still being answered. Ends with
-/// that start, which METADATA_TIMEOUT bounds.
-async fn stop_once_started(state: SharedState, magnet: String, pick: u32) {
+fn drop_rival_of(state: &SharedState, pick: &str) {
+    let dropped = lock_recover(&state.vlc_rivals).remove(pick);
+    let keep = started_torrent(state, pick).unwrap_or(0);
+    if let Some((_, magnet, _)) = dropped.and_then(|r| r.release) {
+        tokio::spawn(stop_once_started(state.clone(), magnet, keep));
+    }
+}
+
+/// The torrent a magnet was started as, if that has been answered.
+fn started_torrent(state: &SharedState, magnet: &str) -> Option<u32> {
+    let cell = lock_recover(&state.starts).get(magnet)?.0.clone();
+    let started = lock_recover(&cell).clone();
+    match started {
+        StartState::Ready(tid) => Some(tid),
+        _ => None,
+    }
+}
+
+/// Stop the torrent of a release that lost, also when its start is still being answered. Ends
+/// with that start, which METADATA_TIMEOUT bounds. `keep` is the one the wait goes on with.
+async fn stop_once_started(state: SharedState, magnet: String, keep: u32) {
     loop {
         let cell = lock_recover(&state.starts)
             .get(&magnet)
@@ -2361,7 +2390,7 @@ async fn stop_once_started(state: SharedState, magnet: String, pick: u32) {
         let started = cell.map(|c| lock_recover(&c).clone());
         match started {
             Some(StartState::Ready(tid)) => {
-                let wanted = tid == pick || lock_recover(&state.vlc_torrents).contains(&tid);
+                let wanted = tid == keep || lock_recover(&state.vlc_torrents).contains(&tid);
                 if !wanted {
                     stop_torrent(&state, tid, false).await;
                 }
@@ -2377,18 +2406,15 @@ async fn stop_once_started(state: SharedState, magnet: String, pick: u32) {
 
 /// Ends with the wait: when the rival was dropped or won, or `RIVAL_UNATTENDED` after the last
 /// poll, which is how a cancelled wait looks from here.
-async fn stop_unattended_rival(state: SharedState, key: (u32, u32)) {
+async fn stop_unattended_rival(state: SharedState, pick: String) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        let asked = lock_recover(&state.vlc_rivals).get(&key).map(|r| r.asked);
+        let asked = lock_recover(&state.vlc_rivals).get(&pick).map(|r| r.asked);
         match asked {
             None => return,
             Some(at) if at.elapsed() > RIVAL_UNATTENDED => {
-                tracing::info!(
-                    "vlc: nobody waits any more, stopping the release beside torrent {}",
-                    key.0
-                );
-                return drop_rival(&state, key.0);
+                tracing::info!("vlc: nobody waits any more, stopping the second release");
+                return drop_rival_of(&state, &pick);
             }
             Some(_) => {}
         }
@@ -2760,18 +2786,27 @@ async fn handle_search(
     }
 }
 
-/// How many results are looked up when a list is shown: the one the play button takes, and
-/// two more.
-const LOOK_UP_AHEAD: usize = 3;
+/// The results worth looking up when a list is shown: the one the play button takes, the one
+/// that would run beside it if it is slow, and the next in line.
+fn likely_plays(results: &[crate::search::TorrentResult]) -> Vec<&crate::search::TorrentResult> {
+    let mut playable = results
+        .iter()
+        .filter(|r| !r.magnet.is_empty() && !r.plays_only_by_hand());
+    let Some(first) = playable.next() else {
+        return Vec::new();
+    };
+    let mut likely = vec![first];
+    likely.extend(rival_for(results, first.id));
+    if let Some(next) = playable.find(|r| likely.iter().all(|l| l.id != r.id)) {
+        likely.push(next);
+    }
+    likely
+}
 
 /// Ask the swarm about the likeliest plays of a list while it is being read. That takes 1 to
 /// 5 s of a play otherwise. Descriptions only, never video (`TorrentEngine::look_up`).
 fn look_up_likely_plays(state: &SharedState, results: &[crate::search::TorrentResult]) {
-    let likely = results
-        .iter()
-        .filter(|r| !r.magnet.is_empty() && !r.plays_only_by_hand())
-        .take(LOOK_UP_AHEAD);
-    for r in likely {
+    for r in likely_plays(results) {
         let (engine, magnet) = (state.torrent_engine.clone(), r.magnet.clone());
         // Ends by itself: one question to the swarm, bounded inside.
         tokio::spawn(async move { engine.look_up(&magnet).await });
@@ -8510,7 +8545,7 @@ fn is_physically_full(path: &std::path::Path, expected_bytes: u64) -> bool {
         // lets near-complete torrents bypass piece-aware streaming and serve zeros.
         let physical_size = crate::platform::allocated_bytes(path, &meta);
         if !allocation_covers_file(physical_size, logical_size) {
-            tracing::warn!(
+            tracing::debug!(
                 "Local Bypass: File is sparse (physical {} < logical {}). Rejecting.",
                 physical_size,
                 logical_size
@@ -8573,7 +8608,7 @@ fn top_level_file_is_healthy(path: &std::path::Path, _expected_bytes: u64) -> bo
         }
         let physical_size = crate::platform::allocated_bytes(path, &meta);
         if !allocation_covers_file(physical_size, logical_size) {
-            tracing::warn!(
+            tracing::debug!(
                 "Local Bypass: Top-level file is sparse (physical {} < logical {}). Rejecting.",
                 physical_size,
                 logical_size
@@ -13083,6 +13118,14 @@ async fn handle_vlc_ready(
             // request must never sit on this, which is what froze the screen and made
             // Cancel inert.
             StartState::InFlight => {
+                let waited = lock_recover(&state.starts)
+                    .get(&magnet)
+                    .map(|(_, at)| at.elapsed())
+                    .unwrap_or_default();
+                let pin = VlcPin::from_query(&pin);
+                if let Some(winner) = rival_that_opens_first(&state, id, pin, 0, waited).await {
+                    return better_source(winner);
+                }
                 return Json(json!({
                     "ready": false, "pct": 0, "open_pct": 0,
                     "phase": "finding the source", "quality": probed,
@@ -13214,6 +13257,17 @@ async fn handle_vlc_ready(
             .await
     };
     let opening_ok = opening_target > 0 && opening_bytes >= opening_target;
+    // Asked of the torrent's own file. The lookup by release name above passes a partial file
+    // only from 100 MB on, so until 2026-12-30 the bitrate was unknown for the whole opening
+    // and the early ways to open never applied.
+    let file_path = state
+        .torrent_engine
+        .file_relative_path(tid, file_index.unwrap_or(0) as usize)
+        .map(|rel| resolve_media_dir(&state).join(rel));
+    let probed = match (&file_path, probed) {
+        (Some(p), None) if bytes > 0 => media_quality_now(&state, p).await,
+        (_, known) => known,
+    };
     let bitrate = probed.as_ref().map(|q| q.bitrate_bps).unwrap_or(0);
     let (stalled, early) = {
         let now = Instant::now();
@@ -13271,24 +13325,12 @@ async fn handle_vlc_ready(
     }
     // A slow first piece says nothing about the other releases, so an equally good one is
     // started beside this one and the wait moves to whichever opens first.
-    let fi = file_index.unwrap_or(0);
     if ready {
-        drop_rival(&state, tid);
+        drop_rival(&state, id, VlcPin::from_query(&pin));
     } else if !initializing {
-        let waited = first.elapsed();
-        if let Some(winner) = rival_that_opens_first(
-            &state,
-            id,
-            VlcPin::from_query(&pin),
-            (tid, fi),
-            opening_bytes,
-            waited,
-        )
-        .await
-        {
-            return Json(json!({
-                "ready": false, "pct": 0, "switch_to": winner, "phase": "better source found",
-            }));
+        let (pin, waited) = (VlcPin::from_query(&pin), first.elapsed());
+        if let Some(winner) = rival_that_opens_first(&state, id, pin, opening_bytes, waited).await {
+            return better_source(winner);
         }
     }
     let open_pct = opening_progress_pct(opening_bytes, opening_target, ends_ok, ready);
@@ -13304,10 +13346,6 @@ async fn handle_vlc_ready(
     // RUNWAY, not percent. Percent-downloaded is the number that told Fredrik "32%" while
     // he had seven minutes of watchable video, and playback stalled exactly at the seven.
     // The contiguous run from the playhead is what he can actually act on.
-    let file_path = state
-        .torrent_engine
-        .file_relative_path(tid, file_index.unwrap_or(0) as usize)
-        .map(|rel| resolve_media_dir(&state).join(rel));
     // Runway needs a DURATION to be expressed in minutes, and while a stream is still
     // buffering nothing is playing yet so `live_position` has none. The file itself does,
     // once its beginning is here (`probe_duration` asks for no earlier, or this poll would
@@ -19980,6 +20018,12 @@ mod opening_progress_tests {
             r(5, "E.1080p.HEVC", 999, "9 GB"),
         ];
         let rival = |list: &[crate::search::TorrentResult], id| rival_for(list, id).map(|r| r.id);
+        let ahead = |list: &[crate::search::TorrentResult]| {
+            likely_plays(list).iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ahead(&list), [1, 4, 2], "the pick, its rival, the next");
+        assert_eq!(ahead(&list[4..]), [5]);
+        assert!(ahead(&[]).is_empty());
         assert_eq!(rival(&list, 2), Some(4), "never 1: he passed it over");
         assert_eq!(rival(&list, 4), None, "a smaller picture is no equal");
         list[3].info_hash = list[1].info_hash.clone();
