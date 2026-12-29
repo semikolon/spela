@@ -12863,8 +12863,12 @@ async fn handle_vlc_ready(
     // death spiral where nothing ever buffers (2026-08-05 regression from the FD-leak
     // reap). Supersession is committed at the /stream serve (the source VLC actually
     // opens, handle_vlc_stream); the SPA also polls only one source at a time.
-    // The bounded readiness reads below prioritize head and tail without spawning
-    // a new indefinitely blocked prefetch task on every poll.
+    // One lasting reader marks the head and tail as urgent, so that other peers help with a
+    // late piece of them. The bounded reads below only measure what has arrived, and later
+    // polls find the task running and add nothing.
+    state
+        .torrent_engine
+        .hold_opening(tid, file_index.unwrap_or(0) as usize);
     let (bytes, total, finished, peers, speed, initializing) = state
         .torrent_engine
         .progress(tid)

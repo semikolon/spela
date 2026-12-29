@@ -25,22 +25,18 @@ like we could've started the stream a bit quicker, right?"*
 
 **What is ruled out: the order pieces are asked for in.** librqbit already takes a file's first piece, its last, then the rest
 from the start (`iter_piece_priorities`), with or without a reader open, so holding a reader open on the opening gains nothing.
-**What fits, not yet measured:** one slow peer holding a piece of the opening. The pieces are 8 MiB, so the opening is 8 to 9
-pieces and each comes from one peer. A piece being fetched is skipped by everyone else, and another peer takes it over only
-once it has been under way 10 times as long as that peer's own average piece, so the rest of the file streams past it.
-`docs/librqbit_streaming_faststart_research_2026_07_05.md` § 2c named this weak spot in July and kept a change to the library
-for the case where more trackers and an open peer port do not close the gap. Both are in place now.
+**The cause that fits, reproduced in a test and not yet seen in a real log:** one slow peer holding a piece of the opening. The
+pieces are 8 MiB, each comes from one peer, everyone else skips it, and another peer takes it over only after 10 times that
+peer's own average piece time. The library's author names the same limit (rqbit issue 331).
 
-**Next:**
-1. Read the server's `vlc opening:` lines at the next slow start: each says how much of the opening is here in a row, whether
-   the file's end is, and how much has arrived in all. A long gap between two lines while the total grows is a piece stuck
-   with one peer; a missing end of file is the same for the last piece; neither means the cause is another.
-2. If it is, bring the upstream proposal [rqbit #696](https://github.com/ikatson/rqbit/pull/696) (up to two more peers help with
-   the first four pieces a reader waits for) to our fork. Another user measured the median wait for a file's first and last
-   bytes at 10.7 s without it, 6.2 s with it and 3.3 s with its follow-ups. [#702](https://github.com/ikatson/rqbit/pull/702) is
-   the smaller alternative (take the piece over sooner). Both are written for a later version than ours, where the piece picker
-   is its own file.
-3. Measure before and after on the same sources, taking turns, since swarms vary a lot.
+**Built in our fork** (`semikolon/rqbit`, branch `streaming-urgent-pieces`): up to two more peers help with the first four pieces a
+reader waits for, once a piece arrives at less than half the speed the helper would fetch it at. One slow seeder among three
+fast ones: the first 16 MiB in 2.5 s instead of 10.9 s. The published proposal ([rqbit #696](https://github.com/ikatson/rqbit/pull/696))
+helps after one second whatever the piece's speed; the same test then fetched the file 2.3 times over.
+
+**Next:** at the next plays read the server's `vlc opening:` lines: how much of the opening is here in a row, whether the file's
+end is, how much has arrived in all. A long gap between two lines while the total grows means a piece still gets stuck.
+Then offer the joining rule upstream, on #696.
 
 ### ✅ RULED: VLC demotes Dolby Vision profile 5
 

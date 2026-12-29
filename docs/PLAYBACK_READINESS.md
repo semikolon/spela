@@ -93,8 +93,8 @@ measurements, not by silently restoring the percentage rule.
 
 Early proposals also called for adding global sequential piece priority and deduplicating
 fire-and-forget prefetch tasks. librqbit already takes a file's first piece, its last, then
-the rest in order, so the opening needs no extra request to come first (a slow peer holding
-one of its pieces is another matter: `TODO.md` § four minutes before VLC started);
+the rest in order, so the opening needs no extra request to come first. `hold_opening` keeps a reader
+waiting there for another reason: our fork lets other peers help with a late piece a reader waits for;
 opening verification is now bounded and cancels on return. `prefetch_ends` and
 `prefetch_at` still spawn detached reads; do not describe them as fully deduplicated or
 cancelled. Audit those callers separately, and do not duplicate a priority mechanism

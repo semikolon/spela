@@ -87,6 +87,8 @@ pub struct TorrentEngine {
     /// Magnets proven to have no reachable peers, with when that was proven. Bounds the
     /// cost of a dead source to ONE timeout rather than one per readiness poll.
     dead_magnets: Mutex<HashMap<String, Instant>>,
+    /// The one lasting request per file for its opening and its end (`hold_opening`).
+    openers: Mutex<HashMap<(u32, usize), tokio::task::AbortHandle>>,
     /// Where librqbit writes files. Held because `ManagedTorrentShared::options` is
     /// private in 8.1.x, so a torrent cannot be asked where its own files live —
     /// `file_relative_path` returns a RELATIVE path for exactly this reason.
@@ -286,6 +288,7 @@ impl TorrentEngine {
             stream_port,
             started_count: AtomicU32::new(0),
             dead_magnets: Mutex::new(HashMap::new()),
+            openers: Mutex::new(HashMap::new()),
             media_dir: media_dir.to_path_buf(),
         });
         engine.settle_restored_torrents().await;
@@ -784,6 +787,7 @@ impl TorrentEngine {
         let Some(librqbit_id) = unshift_librqbit_id(id) else {
             return Ok(());
         };
+        self.release_opening(id);
         if delete_files {
             return self
                 .session
@@ -913,6 +917,58 @@ impl TorrentEngine {
         });
     }
 
+    /// Keep a reader waiting at the opening and at the end of a file until both are here.
+    ///
+    /// The order is right without it (librqbit takes a file's first piece, its last, then the
+    /// rest from the start). What it does is mark those pieces as urgent: our librqbit lets
+    /// other peers help with a piece a reader waits for once it arrives late, and the
+    /// readiness polls wait less than a second at a time. Without help one slow peer held a
+    /// piece of the opening for minutes while the rest of the file streamed past it.
+    /// Calling it again while the task runs does nothing, so polls cannot pile tasks up; it
+    /// ends when both parts are in, on a read error, or after OPENING_HOLD.
+    pub fn hold_opening(&self, id: u32, file_idx: usize) {
+        let mut openers = self.openers.lock().unwrap_or_else(|e| e.into_inner());
+        openers.retain(|_, t| !t.is_finished());
+        if openers.contains_key(&(id, file_idx)) {
+            return;
+        }
+        let Some(handle) = self.handle(id) else {
+            return;
+        };
+        let task = tokio::spawn(async move {
+            let (Ok(head), Ok(mut tail)) =
+                (handle.clone().stream(file_idx), handle.stream(file_idx))
+            else {
+                return;
+            };
+            let len = tail.len();
+            let end = async {
+                use tokio::io::AsyncSeekExt;
+                let from = len.saturating_sub(OPENING_TAIL_BYTES);
+                if tail.seek(std::io::SeekFrom::Start(from)).await.is_ok() {
+                    read_available_prefix(tail, len - from, OPENING_HOLD).await;
+                }
+            };
+            tokio::join!(
+                read_available_prefix(head, len.min(OPENING_BYTES), OPENING_HOLD),
+                end
+            );
+        });
+        openers.insert((id, file_idx), task.abort_handle());
+    }
+
+    /// End the waiting readers of a torrent that is stopped. Nothing wakes a reader of a
+    /// torrent that is paused or gone, so it would hold the torrent until OPENING_HOLD.
+    fn release_opening(&self, id: u32) {
+        let mut openers = self.openers.lock().unwrap_or_else(|e| e.into_inner());
+        openers.retain(|(torrent, _), task| {
+            if *torrent == id {
+                task.abort();
+            }
+            *torrent != id
+        });
+    }
+
     /// Verify the opening cushion through the same piece-aware reader as playback.
     /// Reads are bounded and cancelled on return; repeated polls never leave detached
     /// waiters accumulating at a missing piece. Memory usage is one 64 KiB chunk.
@@ -923,7 +979,7 @@ impl TorrentEngine {
         let Ok(stream) = handle.stream(file_idx) else {
             return (0, 0);
         };
-        let target = stream.len().min(64 * 1024 * 1024);
+        let target = stream.len().min(OPENING_BYTES);
         let present = read_available_prefix(stream, target, Duration::from_millis(750)).await;
         (present, target)
     }
@@ -968,7 +1024,7 @@ impl TorrentEngine {
         }
         // Head — container header, served first for playback.
         if let Ok(mut s) = handle.stream(file_idx) {
-            let mut buf = vec![0u8; PROBE];
+            let mut buf = vec![0u8; PROBE.min(s.len() as usize)];
             tokio::time::timeout(T, s.read_exact(&mut buf))
                 .await
                 .map(|r| r.is_ok())
@@ -978,6 +1034,13 @@ impl TorrentEngine {
         }
     }
 }
+
+/// How much of a file's start VLC is given before it opens the file.
+const OPENING_BYTES: u64 = 64 * 1024 * 1024;
+/// How much of a file's end is fetched with it: a player reads its seek index there first.
+const OPENING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+/// The remote itself gives up on a source after 15 minutes.
+const OPENING_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// A timed-out read retains the verified prefix count, not a guessed disk percentage.
 async fn read_available_prefix<R: tokio::io::AsyncRead + Unpin>(
@@ -1455,5 +1518,256 @@ mod startup_buffer_tests {
             read_available_prefix(&[1u8; 256][..], 512, Duration::from_secs(1)).await,
             256
         );
+    }
+}
+
+/// spela's engine and our librqbit together, over real connections on this machine.
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+    use librqbit::{create_torrent, limits::LimitsConfig, CreateTorrentOptions};
+    use std::net::SocketAddr;
+    use std::num::NonZeroU32;
+    use tempfile::TempDir;
+
+    const MIB: usize = 1024 * 1024;
+
+    async fn session(dir: &Path, upload_bps: Option<u32>, listen: bool) -> Arc<Session> {
+        Session::new_with_opts(
+            dir.to_path_buf(),
+            SessionOptions {
+                disable_dht: true,
+                persistence: None,
+                listen_port_range: listen.then_some(17200..17900),
+                enable_upnp_port_forwarding: false,
+                ratelimits: LimitsConfig {
+                    upload_bps: upload_bps.and_then(NonZeroU32::new),
+                    download_bps: None,
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn engine(dir: &Path) -> TorrentEngine {
+        TorrentEngine {
+            session: session(dir, None, false).await,
+            stream_port: 0,
+            started_count: AtomicU32::new(0),
+            dead_magnets: Mutex::new(HashMap::new()),
+            openers: Mutex::new(HashMap::new()),
+            media_dir: dir.to_path_buf(),
+        }
+    }
+
+    /// Files whose every byte depends on its place, so a chunk written in the wrong place shows.
+    async fn source(sizes: &[usize], piece: u32) -> (TempDir, Vec<u8>, Vec<Vec<u8>>) {
+        let dir = TempDir::with_prefix("spela_opening_source").unwrap();
+        let mut contents = Vec::new();
+        for (i, size) in sizes.iter().enumerate() {
+            let data: Vec<u8> = (0..*size)
+                .map(|n| ((n / 4096) * 31 + n + i * 7) as u8)
+                .collect();
+            std::fs::write(dir.path().join(format!("{i}.mkv")), &data).unwrap();
+            contents.push(data);
+        }
+        let torrent = create_torrent(
+            dir.path(),
+            CreateTorrentOptions {
+                name: None,
+                piece_length: Some(piece),
+            },
+        )
+        .await
+        .unwrap();
+        (dir, torrent.as_bytes().unwrap().to_vec(), contents)
+    }
+
+    async fn seeder(dir: &Path, torrent: &[u8], bps: u32) -> (Arc<Session>, SocketAddr) {
+        let s = session(dir, Some(bps), true).await;
+        s.add_torrent(
+            AddTorrent::from_bytes(torrent.to_vec()),
+            Some(AddTorrentOptions {
+                output_folder: Some(dir.to_str().unwrap().into()),
+                overwrite: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap()
+        .wait_until_completed()
+        .await
+        .unwrap();
+        let port = s.tcp_listen_port().unwrap();
+        (s, SocketAddr::from(([127, 0, 0, 1], port)))
+    }
+
+    async fn add(e: &TorrentEngine, torrent: &[u8], peers: Vec<SocketAddr>, file: usize) -> u32 {
+        let handle = e
+            .session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent.to_vec()),
+                Some(AddTorrentOptions {
+                    initial_peers: Some(peers),
+                    only_files: Some(vec![file]),
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        shift_librqbit_id(handle.id()).unwrap()
+    }
+
+    /// Poll as `/vlc/ready` does until the file could be opened. Returns how long it took.
+    async fn poll_until_ready(e: &TorrentEngine, id: u32, file: usize) -> Duration {
+        let started = Instant::now();
+        loop {
+            e.hold_opening(id, file);
+            assert!(
+                e.openers.lock().unwrap().len() <= 2,
+                "waiting readers pile up"
+            );
+            let ends = e.ends_present(id, file).await;
+            let (have, want) = e.startup_buffer(id, file).await;
+            if ends && want > 0 && have >= want {
+                return started.elapsed();
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(40),
+                "{have} of {want}, ends {ends}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn read_whole(e: &TorrentEngine, id: u32, file: usize) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        let mut out = Vec::new();
+        let mut stream = e.handle(id).unwrap().stream(file).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut out))
+            .await
+            .expect("the file never finished")
+            .unwrap();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+    async fn a_slow_peer_among_fast_ones_does_not_hold_up_a_play() {
+        let (dir, torrent, contents) = source(&[72 * MIB], 2 * MIB as u32).await;
+        let mut seeders = Vec::new();
+        let mut peers = Vec::new();
+        for bps in [60_000, 8_000_000, 8_000_000, 8_000_000] {
+            let (s, addr) = seeder(dir.path(), &torrent, bps).await;
+            seeders.push(s);
+            peers.push(addr);
+        }
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        let id = add(&e, &torrent, peers, 0).await;
+        let took = poll_until_ready(&e, id, 0).await;
+        // 64 MiB at 24 MB/s is 3 s. The slow one needs 35 s for a single piece.
+        assert!(took < Duration::from_secs(9), "took {took:?}");
+        assert!(read_whole(&e, id, 0).await == contents[0], "bytes differ");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn polls_share_one_reader_and_stopping_ends_it() {
+        let (_dir, torrent, _) = source(&[8 * MIB], MIB as u32).await;
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        // Nobody has the file: every reader waits.
+        for delete in [false, true] {
+            let id = add(&e, &torrent, vec![], 0).await;
+            for _ in 0..200 {
+                e.hold_opening(id, 0);
+            }
+            let task = {
+                let openers = e.openers.lock().unwrap();
+                assert_eq!(openers.len(), 1);
+                openers[&(id, 0)].clone()
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!task.is_finished());
+            e.stop(id, delete).await.unwrap();
+            assert!(e.openers.lock().unwrap().is_empty());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(task.is_finished(), "the reader outlived its torrent");
+            if delete {
+                // A poll that arrives late finds nothing and starts nothing.
+                e.hold_opening(id, 0);
+                assert!(e.openers.lock().unwrap().is_empty());
+                assert_eq!(e.startup_buffer(id, 0).await, (0, 0));
+                assert!(!e.ends_present(id, 0).await);
+            }
+        }
+        e.hold_opening(0, 0); // the Local Bypass sentinel
+        e.hold_opening(999, 0);
+        assert!(e.openers.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_play_stopped_while_it_waits_can_be_started_again() {
+        let (dir, torrent, contents) = source(&[24 * MIB], MIB as u32).await;
+        let (_s, addr) = seeder(dir.path(), &torrent, 6_000_000).await;
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        let id = add(&e, &torrent, vec![addr], 0).await;
+        e.hold_opening(id, 0);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        e.stop(id, false).await.unwrap();
+        // The poll that was under way when the stop came.
+        e.startup_buffer(id, 0).await;
+        let handle = e.handle(id).unwrap();
+        e.session.unpause(&handle).await.unwrap();
+        poll_until_ready(&e, id, 0).await;
+        assert!(read_whole(&e, id, 0).await == contents[0], "bytes differ");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn small_files_and_later_episodes_of_a_pack_open() {
+        // Smaller than the tail, smaller than a piece, and pieces shared between files.
+        let sizes = [3 * MIB + 11, 700, 5 * MIB + 3, 40_000];
+        let (dir, torrent, contents) = source(&sizes, MIB as u32).await;
+        let (_s, addr) = seeder(dir.path(), &torrent, 50_000_000).await;
+        for file in 0..sizes.len() {
+            let client = TempDir::new().unwrap();
+            let e = engine(client.path()).await;
+            let id = add(&e, &torrent, vec![addr], file).await;
+            poll_until_ready(&e, id, file).await;
+            // The torrent lists the files in the order the folder gave them, not by name.
+            let name = e.file_list(id).unwrap()[file].1.clone();
+            let original: usize = name.trim_end_matches(".mkv").parse().unwrap();
+            assert_eq!(e.startup_buffer(id, file).await.1, sizes[original] as u64);
+            assert!(
+                read_whole(&e, id, file).await == contents[original],
+                "{name} differs"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+    async fn two_sources_can_wait_at_once_and_one_can_be_left() {
+        let (dir_a, torrent_a, a) = source(&[16 * MIB], MIB as u32).await;
+        let (_dir_b, torrent_b, _) = source(&[17 * MIB], MIB as u32).await;
+        let (_s, addr) = seeder(dir_a.path(), &torrent_a, 8_000_000).await;
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        let live = add(&e, &torrent_a, vec![addr], 0).await;
+        let dead = add(&e, &torrent_b, vec![], 0).await;
+        e.hold_opening(dead, 0);
+        e.hold_opening(live, 0);
+        assert_eq!(e.openers.lock().unwrap().len(), 2);
+        e.stop(dead, false).await.unwrap();
+        assert!(e.openers.lock().unwrap().contains_key(&(live, 0)));
+        poll_until_ready(&e, live, 0).await;
+        assert!(read_whole(&e, live, 0).await == a[0], "bytes differ");
     }
 }

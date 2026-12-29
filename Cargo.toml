@@ -42,8 +42,9 @@ listenfd = "1"
 # unread until the process ran out of descriptors — measured ~990/min, reaching 13,600.
 # Fix matches on `Some(res)` with an explicit Err arm, the shape the persistence loop in
 # the same file already uses, and selects `biased` so checks in hand finish first.
-# Branch: semikolon/rqbit fix-incoming-listener-starvation. PR upstream pending.
-librqbit = { git = "https://github.com/semikolon/rqbit", rev = "9794c698159f8322177a8490cbc599995a776874", default-features = false, features = ["rust-tls"] }
+# Branch: semikolon/rqbit streaming-urgent-pieces (on top of windows-sparse-files and
+# fix-incoming-listener-starvation): other peers help with a late piece a reader waits for.
+librqbit = { git = "https://github.com/semikolon/rqbit", rev = "234e15f06e742a5c9a938406e38f32757e6818b5", default-features = false, features = ["rust-tls"] }
 
 # Apr 30, 2026: rustls 0.23+ requires an explicit `CryptoProvider::install_default()`
 # call before any TLS use when multiple provider crates can coexist transitively.
