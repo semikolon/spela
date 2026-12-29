@@ -1,5 +1,29 @@
 # Spela TODOs 🎬🍿
 
+
+### 📌 PROPOSED: pause the listener's music while something plays, for every user of spela
+
+Built and seen working on the owner's Mac, outside this repository: music that is playing when an episode starts in VLC is
+paused, and plays on when the film is paused or over. The owner's question: should other users of spela not get
+this too, for VLC and other local players? Yes, and the place is a helper on the viewing computer, since the server cannot
+reach its music player. Today no such helper ships with spela (`helpers/` holds the Apple TV one, which runs on the server).
+
+- What decides, already worked out and tested there: only music that was playing is touched, and only that comes back; it
+  plays during a pause too (the owner's choice, with a switch for silence until the film is over); music started by hand is left
+  alone; nothing resumes hours later.
+- To build: a small program per system that watches the player (macOS: VLC's own "is playing" power signal; Linux: MPRIS, the
+  desktop's standard for media players, gives both sides) and controls the music player (Spotify first). Off by default, one
+  switch in the remote.
+- The same helper is where the VLC relay belongs, so that VLC control works for others as well.
+
+### 🔓 OPEN: four minutes before VLC started a 4K episode, with 7 GB already here (29 December 2026, cause not found)
+
+A 25.8 GB source (about 69 Mbit/s) was added 22:20:37 and handed to VLC 22:24:17. The remote said *Filling the opening buffer* all
+the while. The link was not the limit: 7 GB had arrived by then, and 357 Mbit/s was measured minutes later with the peer port
+open and 39 peers coming in. So the pieces arrived somewhere else in the file than its opening. Look at whether the opening
+pieces are asked for first in `startup_buffer`'s range, and at `optimistic` in the readiness check: it needs a known bitrate and
+20 seconds in one piece, and a source this large may pass neither until the full target is filled.
+
 ### ✅ RULED: VLC demotes Dolby Vision profile 5
 
 **Ruled and built the same evening:** *"Just maybe demote profile 5 as it seems to display wonkily
