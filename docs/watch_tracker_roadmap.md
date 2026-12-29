@@ -231,6 +231,8 @@ The watched ledger and resume positions live in `state.json`, not a separate
      the Home UI does not currently render it.
    - **Order**: both sections put what was watched last first (`last_watched_at`; baseline rows from the
      migration do not count, and a series never watched here comes after the rest).
+   - **Two abreast from 900px**, one column below (a followed show's row holds four controls, so it needs more
+     width than To Watch's 641px).
    - **Home UI** (`static/remote.html`, `loadHome`): Continue → New Episodes →
      Coming Soon. Home is the default landing; Continue tap re-searches and resumes.
      The backend still returns `recommended`, but the current Home renderer does not

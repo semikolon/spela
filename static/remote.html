@@ -951,6 +951,18 @@
 /* To-Watch suggestions share the saved-list desktop width; phones stay single-column. */
 @media(min-width:641px){#towatchOut .recgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}}
 #towatchOut .recgrid>.foitem{min-width:0}
+/* Home's rows stand two abreast where each half still has room for a followed show's four
+   controls beside its title; To Watch's rows carry fewer and split at 641px already. The
+   seasons panel opens under its own row, so the neighbour keeps its height meanwhile. */
+@media(min-width:900px){
+  #v-home .folist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem}
+  #v-home .folist>*{min-width:0}
+  #v-home .fowrap>.foitem{flex:1 1 auto}
+  #v-home .folist:has(.foseasons.on){align-items:start}
+}
+/* More of the picture stands behind the text in a half-width row: the small lines get a shadow and one step more light. */
+#v-home .fotap .fosub:not(.partway){color:var(--dim)}
+#v-home .fotap{text-shadow:0 1px 3px rgba(0,0,0,.85)}
 </style>
 
 <style>
