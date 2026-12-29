@@ -2021,8 +2021,14 @@ pub struct BufferProgress {
     healthy_since: Option<(Instant, u64)>,
     advanced_at: Instant,
     polled_at: Instant,
+    logged: Option<(u64, bool)>,
 }
 impl BufferProgress {
+    /// True when the opening or the file's end has moved since the last line logged about
+    /// them. A piece held by a slow peer then shows as a long gap between two lines.
+    fn worth_logging(&mut self, opening: u64, ends: bool) -> bool {
+        self.logged.replace((opening, ends)) != Some((opening, ends))
+    }
     fn new(bytes: u64, downloaded: u64, now: Instant) -> Self {
         Self {
             high_water: bytes,
@@ -2030,6 +2036,7 @@ impl BufferProgress {
             healthy_since: None,
             advanced_at: now,
             polled_at: now,
+            logged: None,
         }
     }
     fn stalled(&mut self, bytes: u64, downloaded: u64, initializing: bool, now: Instant) -> bool {
@@ -12960,6 +12967,16 @@ async fn handle_vlc_ready(
             .or_insert_with(|| BufferProgress::new(opening_bytes, bytes, now));
         let stalled = sample.stalled(opening_bytes, bytes, initializing, now);
         let healthy = !initializing && sample.healthy(bytes, speed, bitrate, now);
+        if !finished && sample.worth_logging(opening_bytes, ends_ok) {
+            tracing::info!(
+                "vlc opening: torrent {tid} after {elapsed}s has {:.0} of {:.0} MiB in a row from the start, end of file {}, {:.0} MiB in all, {peers} peers, {:.0} Mbit/s",
+                opening_bytes as f64 / 1048576.0,
+                opening_target as f64 / 1048576.0,
+                if ends_ok { "here" } else { "missing" },
+                bytes as f64 / 1048576.0,
+                speed as f64 * 8.0 / 1e6
+            );
+        }
         (stalled, healthy)
     };
     // Proven delivery may launch with at least 20 seconds / 16 MiB contiguous.
@@ -19577,6 +19594,15 @@ mod opening_progress_tests {
         assert!(!vlc_opening_ready(false, false, true, true)); // missing seek index
         assert!(!vlc_opening_ready(false, true, false, false)); // opening gap
         assert!(vlc_opening_ready(false, true, false, true)); // measured fast path
+    }
+
+    #[test]
+    fn a_stuck_opening_is_logged_once_and_again_when_it_moves() {
+        let mut p = BufferProgress::new(0, 0, Instant::now());
+        assert!(p.worth_logging(16, false));
+        assert!(!p.worth_logging(16, false));
+        assert!(p.worth_logging(16, true));
+        assert!(p.worth_logging(24, true));
     }
 
     #[test]

@@ -32,8 +32,9 @@ once it has been under way 10 times as long as that peer's own average piece, so
 for the case where more trackers and an open peer port do not close the gap. Both are in place now.
 
 **Next:**
-1. While nothing plays, log at each readiness poll which opening pieces are missing and for how long; one slow start then
-   shows whether this is the cause.
+1. Read the server's `vlc opening:` lines at the next slow start: each says how much of the opening is here in a row, whether
+   the file's end is, and how much has arrived in all. A long gap between two lines while the total grows is a piece stuck
+   with one peer; a missing end of file is the same for the last piece; neither means the cause is another.
 2. If it is, bring the upstream proposal [rqbit #696](https://github.com/ikatson/rqbit/pull/696) (up to two more peers help with
    the first four pieces a reader waits for) to our fork. Another user measured the median wait for a file's first and last
    bytes at 10.7 s without it, 6.2 s with it and 3.3 s with its follow-ups. [#702](https://github.com/ikatson/rqbit/pull/702) is
