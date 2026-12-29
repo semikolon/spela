@@ -30,6 +30,10 @@ helper would fetch it at. One slow seeder among three fast ones: the first 16 Mi
 held up that episode. The published proposal ([rqbit #696](https://github.com/ikatson/rqbit/pull/696)) helps after one second
 whatever the piece's speed; the same test then fetched the file 2.3 times over.
 
+**After a restart** every known pack has its files checked, a minute or two for a large one. A play in that time used to start a second check,
+which left the pack without peers, and could be told *ready* because the pack had finished other episodes. Both fixed.
+To look at: `fastresume` is on, yet the whole pack is read again at each restart.
+
 **Next:** at the next plays read the server's `vlc opening:` lines (how much is here in a row, whether the file's end is, how much in
 all): a gap between two lines longer than the poll's 2 s means something waits again. Then offer the joining rule upstream, on #696.
 

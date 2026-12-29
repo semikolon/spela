@@ -12876,7 +12876,10 @@ async fn handle_vlc_ready(
             (
                 p.bytes_downloaded,
                 p.bytes_total,
-                p.finished,
+                p.finished
+                    && state
+                        .torrent_engine
+                        .file_is_selected(tid, file_index.unwrap_or(0) as usize),
                 p.peers_connected,
                 p.speed_bps,
                 p.state == crate::torrent_engine::TorrentState::Initializing,
@@ -12971,7 +12974,7 @@ async fn handle_vlc_ready(
             .or_insert_with(|| BufferProgress::new(opening_bytes, bytes, now));
         let stalled = sample.stalled(opening_bytes, bytes, initializing, now);
         let healthy = !initializing && sample.healthy(bytes, speed, bitrate, now);
-        if !finished && sample.worth_logging(opening_bytes, ends_ok) {
+        if !finished && !initializing && sample.worth_logging(opening_bytes, ends_ok) {
             tracing::info!(
                 "vlc opening: torrent {tid} after {elapsed}s has {:.0} of {:.0} MiB in a row from the start, end of file {}, {:.0} MiB in all, {peers} peers, {:.0} Mbit/s",
                 opening_bytes as f64 / 1048576.0,

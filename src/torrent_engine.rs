@@ -570,6 +570,12 @@ impl TorrentEngine {
         let Some(handle) = self.session.get(TorrentIdOrHash::Id(librqbit_id)) else {
             return Ok(());
         };
+        // After a restart every known torrent has its files checked first. Nothing can be
+        // widened or resumed meanwhile; unpausing one then starts a second check beside the
+        // first and leaves it without peers. The next poll comes here again.
+        if is_checking_files(&handle) {
+            return Ok(());
+        }
         if handle
             .only_files()
             .as_ref()
@@ -660,7 +666,7 @@ impl TorrentEngine {
                     }
                 }
             }
-            if handle.is_paused() {
+            if handle.is_paused() && !is_checking_files(&handle) {
                 self.session
                     .unpause(&handle)
                     .await
@@ -917,6 +923,13 @@ impl TorrentEngine {
         });
     }
 
+    /// Is this file among those the torrent is fetching? `finished` speaks only of these: a
+    /// pack that has episodes 5 and 6 is finished, and says nothing about episode 8.
+    pub fn file_is_selected(&self, id: u32, file_idx: usize) -> bool {
+        self.handle(id)
+            .is_some_and(|h| h.only_files().is_none_or(|f| f.contains(&file_idx)))
+    }
+
     /// Keep a reader waiting at the opening and at the end of a file until both are here.
     ///
     /// The order is right without it (librqbit takes a file's first piece, its last, then the
@@ -1033,6 +1046,11 @@ impl TorrentEngine {
             false
         }
     }
+}
+
+/// Is this torrent still having the files on disk checked?
+fn is_checking_files(handle: &ManagedTorrent) -> bool {
+    stats_to_progress(&handle.stats()).state == TorrentState::Initializing
 }
 
 /// How much of a file's start VLC is given before it opens the file.
@@ -1769,5 +1787,18 @@ mod opening_tests {
         assert!(e.openers.lock().unwrap().contains_key(&(live, 0)));
         poll_until_ready(&e, live, 0).await;
         assert!(read_whole(&e, live, 0).await == a[0], "bytes differ");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_finished_pack_does_not_vouch_for_an_episode_it_never_fetched() {
+        let (dir, torrent, _) = source(&[2 * MIB, 2 * MIB + 5], MIB as u32).await;
+        let (_s, addr) = seeder(dir.path(), &torrent, 50_000_000).await;
+        let client = TempDir::new().unwrap();
+        let e = engine(client.path()).await;
+        let id = add(&e, &torrent, vec![addr], 0).await;
+        poll_until_ready(&e, id, 0).await;
+        assert!(e.file_is_selected(id, 0));
+        assert!(!e.file_is_selected(id, 1));
+        assert!(!e.file_is_selected(999, 0));
     }
 }
