@@ -35,6 +35,7 @@ FAULTS = [
     ("cancel", P, "    S.vlcGen=(S.vlcGen||0)+1;\n    S.now.vlcNote=null; S.now.vlcErr=null;", "    S.now.vlcNote=null; S.now.vlcErr=null;", "cancel_means"),
     ("two-clicks", P, "  const gen = S.vlcGen = (S.vlcGen||0)+1;", "  const gen = S.vlcGen = 1;", "of_two_quick_clicks"),
     ("movies", P, 'if(S.mode==="movie" && /\\bs\\d{1,3}e\\d{1,3}\\b/i.test(q)) setMode("tv");', "", "typing_a_title"),
+    ("speed", T, "live.download_speed.mbps * 1_048_576.0", "live.download_speed.mbps * 125_000.0", "the_speed_shown"),
 ]
 
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that a stop, too, takes the fault out

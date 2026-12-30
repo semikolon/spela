@@ -690,3 +690,32 @@ async fn an_mp4_with_its_index_last_starts_soon() {
     let vlc = Vlc::open(&h).await;
     assert!(vlc.first_picture < PROMPT, "{:?}", vlc.first_picture);
 }
+
+/// April to 30 December 2026: megabytes were read as megabits, so the page said 0.5 MB/s of a
+/// download at 4.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_speed_shown_is_the_speed() {
+    let mut w = World::new().await;
+    let r = Release::of(
+        &uhd(1, "GRP"),
+        film(Subs::English, Shape::Mkv, true),
+        80,
+        Swarm::Slow(40),
+    );
+    let e1 = w.release(E1, r).await;
+    w.start().await;
+    let mut page = Page::at(&w);
+    page.search("Harbour Lights S01E01").await;
+    let id = page.row(&e1);
+    let began = std::time::Instant::now();
+    let mut shown = 0.;
+    while began.elapsed() < Duration::from_secs(12) {
+        shown = page.poll(id).await["speed_bps"].as_f64().unwrap_or(0.);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let real = 40e6 / 8.;
+    assert!(
+        (real * 0.4..real * 2.).contains(&shown),
+        "{shown} bytes a second shown of {real}"
+    );
+}
