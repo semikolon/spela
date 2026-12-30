@@ -54,7 +54,6 @@
     backdrop-filter:saturate(140%) blur(8px);border-bottom:1px solid var(--line);
     padding:calc(.6rem + var(--safe-t)) .8rem .6rem;display:flex;align-items:center;gap:.6rem}
   .brand{font-weight:800;letter-spacing:-.02em;font-size:1.15rem;color:var(--fg);cursor:pointer}
-  .brand small{color:var(--dim2);font-weight:600;font-size:.7rem;margin-left:.3rem}
   nav{display:flex;gap:.15rem;margin-left:.4rem;background:var(--bg2);border-radius:999px;padding:.2rem}
   nav a{color:var(--dim);padding:.32rem .7rem;border-radius:999px;font-size:.85rem;font-weight:600}
   nav a.on{color:var(--fg);background:var(--bg3)}
@@ -650,7 +649,6 @@
        full-width row. */
     header{flex-wrap:wrap;row-gap:.4rem}
     header nav{order:3;flex:0 0 100%;margin-left:0;justify-content:space-between}
-    .brand small{display:none}               /* drop " remote" — saves width */
     nav a .lbl{display:none}                 /* icon-only tabs */
     nav a{padding:.55rem .78rem}             /* compact square-ish pills */
     nav a .lu{margin-right:0}                /* no trailing gap w/ label gone */
@@ -891,7 +889,7 @@
      they pushed the target button past the right edge. Icons then, with the label on the
      open tab as long as it fits. */
   @media (min-width:561px) and (max-width:760px){
-    nav a.on .lbl,.brand small,#tgtLabel{display:none}
+    nav a.on .lbl,#tgtLabel{display:none}
     nav a.on .lu,.tgt .lu{margin-right:0}
   }
   @media (min-width:561px) and (max-width:1220px){
@@ -1018,7 +1016,7 @@ button:disabled{opacity:.45;cursor:default}
 <div class="banner" id="banner"><span id="bannerMsg">spela unreachable</span><button id="bannerRetry">Retry</button></div>
 
 <header>
-  <a href="#/home" class="brand" aria-label="spela — home">spela<small>remote</small></a>
+  <a href="#/home" class="brand" aria-label="spela — home">spela</a>
   <a href="#/home" id="newEpBadge" class="newbadge" hidden aria-label="New episodes of followed shows"></a>
   <nav>
     <a href="#/home" data-v="home" data-ic="home" aria-label="Home"><span class="lbl">Home</span></a>
