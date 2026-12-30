@@ -339,7 +339,7 @@ impl TorrentEngine {
             // is silently dropped on the magnet path (which spela uses). Widens
             // peer discovery on thin/obscure swarms = faster cold-start.
             // Research: docs/librqbit_streaming_faststart_research_2026_07_05.md.
-            trackers: crate::search::PUBLIC_TRACKERS
+            trackers: crate::outside::trackers()
                 .iter()
                 .filter_map(|s| s.parse().ok())
                 .collect(),

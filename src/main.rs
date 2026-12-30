@@ -7,6 +7,7 @@ mod following;
 mod fresh;
 mod hls_cache;
 mod library_origin;
+mod outside;
 mod pick;
 mod platform;
 mod podcast;

@@ -84,7 +84,7 @@ pub fn check_space(media_dir: &Path) -> Result<Option<String>> {
 /// `None` on any failure (missing binary, non-zero exit, parse error, etc.)
 /// so callers can treat the safety floor as best-effort.
 fn fs_free_mb(path: &Path) -> Option<u64> {
-    crate::platform::free_mb(path)
+    crate::outside::pretended_free_mb().or_else(|| crate::platform::free_mb(path))
 }
 
 /// When anything in `path` was last written. A folder's own time only moves

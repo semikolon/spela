@@ -286,7 +286,7 @@ fn release_age(date: &str, today: &str) -> Option<i64> {
 }
 
 pub struct SearchEngine {
-    client: reqwest::Client,
+    client: crate::outside::Client,
     tmdb_key: String,
     mdblist_key: String,
     /// TVmaze episode lists, keyed by imdb_id (or lowercased title). 6h TTL.
@@ -320,7 +320,7 @@ pub struct TvStatus {
 impl SearchEngine {
     pub fn new(tmdb_key: String, mdblist_key: String) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::outside::Client(reqwest::Client::new()),
             tmdb_key,
             mdblist_key,
             tvmaze_cache: Mutex::new(HashMap::new()),
@@ -4790,7 +4790,7 @@ fn parse_torrentio_title(title: &str) -> (u32, String, String) {
 }
 
 fn build_magnet(info_hash: &str, name: &str) -> String {
-    let trackers: String = PUBLIC_TRACKERS
+    let trackers: String = crate::outside::trackers()
         .iter()
         .map(|t| format!("&tr={}", urlencoded(t)))
         .collect();

@@ -272,7 +272,7 @@ pub async fn fetch_subtitles(
     };
 
     let url = format!("{}/{}/{}.json", OPENSUBTITLES_V3, media_type, id);
-    let resp: Value = match client.get(&url).send().await {
+    let resp: Value = match client.get(crate::outside::url(&url)).send().await {
         Ok(r) if r.status().is_success() => r.json().await?,
         _ => return Ok(None),
     };
@@ -295,7 +295,7 @@ pub async fn fetch_subtitles(
         None => return Ok(None),
     };
 
-    let srt_text = match client.get(sub_url).send().await {
+    let srt_text = match client.get(crate::outside::url(sub_url)).send().await {
         Ok(r) if r.status().is_success() => r.text().await?,
         _ => return Ok(None),
     };
