@@ -113,6 +113,10 @@ persistent error. Natural completion should retain the end panel rather than lea
 player, and only completion: a VLC closed before the play counts as watched (the server's
 rule, 96% or within five minutes of the end) returns to where the play started.
 
+**A player set to repeat never reaches the end.** With VLC's own repeat setting on, a finished film starts over, so no
+completion is ever seen: VLC stays open, nothing counts as finished and no next episode is offered. Whatever starts VLC for spela passes
+`--no-loop --no-repeat`, which overrides the setting for that film only.
+
 Single-key N/H overrides belong only in the end window, not throughout viewing. VLC
 keeps its normal controls earlier; arrow keys remain untouched. The window is the final
 4% capped at two minutes, for media at least five minutes long, not credit recognition.
