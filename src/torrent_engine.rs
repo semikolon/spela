@@ -70,14 +70,19 @@ use librqbit::{
 //      where the unnameable concrete type stays local. The handler only uses
 //      it through its public AsyncRead/AsyncSeek/inherent `len()` surface.
 
-/// What a play otherwise has to ask the swarm for first: the release's description (its
-/// files and piece hashes) and the peers that answered.
-struct KnownRelease {
-    torrent: bytes::Bytes,
-    peers: Vec<std::net::SocketAddr>,
+/// What a play otherwise has to ask the swarm for first: the release's description (its files
+/// and piece hashes) and who has it.
+#[derive(Clone)]
+struct LookUp {
+    at: Instant,
+    /// The description, filled once; None when the swarm did not answer.
+    torrent: Arc<tokio::sync::OnceCell<Option<bytes::Bytes>>>,
+    /// Everyone trackers, the DHT and the description's own source have named so far.
+    peers: Arc<Mutex<std::collections::HashSet<std::net::SocketAddr>>>,
 }
-/// Filled once; None when the swarm did not answer.
-type LookUp = (Instant, Arc<tokio::sync::OnceCell<Option<KnownRelease>>>);
+/// How long a look-up goes on collecting peers, and how many it keeps.
+const LOOKUP_COLLECTS: Duration = Duration::from_secs(45);
+const LOOKUP_PEERS: usize = 200;
 /// Peers come and go, and a release nobody plays is not worth remembering.
 const LOOKUP_MEMORY: Duration = Duration::from_secs(30 * 60);
 
@@ -787,44 +792,60 @@ impl TorrentEngine {
         {
             return;
         }
-        let cell = {
+        let (look_up, is_new) = {
             let mut lookups = self.lookups.lock().unwrap();
-            lookups.retain(|_, (at, _)| at.elapsed() < LOOKUP_MEMORY);
-            lookups
-                .entry(hash)
-                .or_insert_with(|| (Instant::now(), Default::default()))
-                .1
-                .clone()
+            lookups.retain(|_, l| l.at.elapsed() < LOOKUP_MEMORY);
+            let is_new = !lookups.contains_key(&hash);
+            let l = lookups.entry(hash).or_insert_with(|| LookUp {
+                at: Instant::now(),
+                torrent: Default::default(),
+                peers: Default::default(),
+            });
+            (l.clone(), is_new)
         };
-        cell.get_or_init(|| async {
-            let opts = AddTorrentOptions {
-                list_only: true,
-                ..Default::default()
-            };
-            let asked = self
-                .session
-                .add_torrent(AddTorrent::Url(magnet.into()), Some(opts));
-            match tokio::time::timeout(METADATA_TIMEOUT, asked).await {
-                Ok(Ok(AddTorrentResponse::ListOnly(l))) => Some(KnownRelease {
-                    torrent: l.torrent_bytes,
-                    peers: l.seen_peers,
-                }),
-                _ => None,
+        if is_new {
+            if let Some(found) = Magnet::parse(magnet)
+                .ok()
+                .and_then(|m| self.session.find_peers(&m))
+            {
+                tokio::spawn(collect_peers(found, look_up.peers.clone()));
             }
-        })
-        .await;
+        }
+        look_up
+            .torrent
+            .get_or_init(|| async {
+                let opts = AddTorrentOptions {
+                    list_only: true,
+                    ..Default::default()
+                };
+                let asked = self
+                    .session
+                    .add_torrent(AddTorrent::Url(magnet.into()), Some(opts));
+                match tokio::time::timeout(METADATA_TIMEOUT, asked).await {
+                    Ok(Ok(AddTorrentResponse::ListOnly(l))) => {
+                        look_up.peers.lock().unwrap().extend(l.seen_peers);
+                        Some(l.torrent_bytes)
+                    }
+                    _ => None,
+                }
+            })
+            .await;
     }
 
     /// The answer of an earlier `look_up`, waiting for one still under way.
     async fn looked_up(&self, magnet: &str) -> Option<(bytes::Bytes, Vec<std::net::SocketAddr>)> {
         let hash = infohash_of(magnet)?;
-        let cell = {
-            let lookups = self.lookups.lock().unwrap();
-            let (at, cell) = lookups.get(&hash)?;
-            (at.elapsed() < LOOKUP_MEMORY).then(|| cell.clone())?
-        };
-        let known = cell.get_or_init(|| async { None }).await.as_ref()?;
-        Some((known.torrent.clone(), known.peers.clone()))
+        let look_up = self.lookups.lock().unwrap().get(&hash).cloned()?;
+        if look_up.at.elapsed() >= LOOKUP_MEMORY {
+            return None;
+        }
+        let torrent = look_up
+            .torrent
+            .get_or_init(|| async { None })
+            .await
+            .clone()?;
+        let peers = look_up.peers.lock().unwrap().iter().copied().collect();
+        Some((torrent, peers))
     }
 
     /// Poll a torrent's current state. Returns None for the Local Bypass
@@ -1120,6 +1141,22 @@ impl TorrentEngine {
                 .unwrap_or(false)
         } else {
             false
+        }
+    }
+}
+
+/// Ends after LOOKUP_COLLECTS, when enough are known, or when nobody has more to name.
+async fn collect_peers(
+    mut found: impl tokio_stream::Stream<Item = std::net::SocketAddr> + Unpin,
+    peers: Arc<Mutex<std::collections::HashSet<std::net::SocketAddr>>>,
+) {
+    use tokio_stream::StreamExt;
+    let until = tokio::time::Instant::now() + LOOKUP_COLLECTS;
+    while let Ok(Some(peer)) = tokio::time::timeout_at(until, found.next()).await {
+        let mut peers = peers.lock().unwrap();
+        peers.insert(peer);
+        if peers.len() >= LOOKUP_PEERS {
+            return;
         }
     }
 }
@@ -1758,42 +1795,52 @@ mod opening_tests {
         out
     }
 
-    /// These sessions have no trackers and no DHT, so a magnet alone can find nobody: the
-    /// play gets here only through what was looked up.
+    /// A tracker that names one peer, and counts how often it was asked.
+    async fn tracker(peer: SocketAddr) -> (String, Arc<AtomicU32>) {
+        let asked = Arc::new(AtomicU32::new(0));
+        let SocketAddr::V4(peer) = peer else {
+            unreachable!()
+        };
+        let mut body = b"d8:completei1e10:incompletei0e8:intervali1800e5:peers6:".to_vec();
+        body.extend(peer.ip().octets());
+        body.extend(peer.port().to_be_bytes());
+        body.push(b'e');
+        let count = asked.clone();
+        let app = axum::Router::new().fallback(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            let body = body.clone();
+            async move { body }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (format!("http%3A%2F%2F127.0.0.1%3A{port}%2Fannounce"), asked)
+    }
+
+    /// The list is shown, the look-up runs, he clicks: the play starts from what is known, with
+    /// the tracker gone. Nothing of the video may be on disk before the click.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_release_looked_up_ahead_starts_without_asking_the_swarm() {
+    async fn a_release_looked_up_ahead_starts_from_what_is_known() {
         let (dir, torrent, contents) = source(&[3 * MIB, 2 * MIB + 5], MIB as u32).await;
         let (_s, addr) = seeder(dir.path(), &torrent, 50_000_000).await;
+        let (url, asked) = tracker(addr).await;
         let client = TempDir::new().unwrap();
         let e = engine(client.path()).await;
         let hash = librqbit::torrent_from_bytes::<librqbit::ByteBufOwned>(&torrent)
             .unwrap()
             .info_hash
             .as_string();
-        let magnet = format!("magnet:?xt=urn:btih:{hash}");
-        assert!(e.start(&magnet, Some(1)).await.is_err(), "nobody to ask");
-
-        let cell = Arc::new(tokio::sync::OnceCell::new());
-        e.lookups
-            .lock()
-            .unwrap()
-            .insert(hash, (Instant::now(), cell.clone()));
+        let magnet = format!("magnet:?xt=urn:btih:{hash}&tr={url}");
         // The click comes while the look-up is still under way: the play waits for it.
-        let answer = async {
-            cell.get_or_init(|| async {
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                Some(KnownRelease {
-                    torrent: torrent.clone().into(),
-                    peers: vec![addr],
-                })
-            })
-            .await;
+        let click = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert_eq!(std::fs::read_dir(client.path()).unwrap().count(), 0);
+            // Known by its hash alone, so the play cannot ask the tracker again.
+            let bare = format!("magnet:?xt=urn:btih:{hash}");
+            e.start(&bare, Some(1)).await.unwrap().id
         };
-        let play = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            e.start(&magnet, Some(1)).await.unwrap().id
-        };
-        let (_, id) = tokio::join!(answer, play);
+        let (_, id) = tokio::join!(e.look_up(&magnet), click);
+        assert!(asked.load(Ordering::Relaxed) >= 1);
         poll_until_ready(&e, id, 1).await;
         // The torrent lists the files in the order the directory gave them.
         let read = read_whole(&e, id, 1).await;
@@ -1806,6 +1853,10 @@ mod opening_tests {
             !e.file_is_selected(id, 0),
             "only the episode that was asked for"
         );
+        // Looking up what is already playing asks nobody.
+        let before = asked.load(Ordering::Relaxed);
+        e.look_up(&magnet).await;
+        assert_eq!(asked.load(Ordering::Relaxed), before);
     }
 
     #[tokio::test]

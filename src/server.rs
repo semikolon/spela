@@ -2226,8 +2226,8 @@ async fn maybe_race_sources_for_vlc(state: &SharedState, rid: usize) -> Option<u
 }
 
 /// How long a pick may wait for its first piece before an equally good release is started
-/// beside it. With peers that deliver, the first piece came within 3 s of the start.
-const RIVAL_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// beside it. With peers that deliver, half the first pieces came within 1 s of the start.
+const RIVAL_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// A rival nobody has asked about for this long is stopped: the wait it served is over.
 const RIVAL_UNATTENDED: std::time::Duration = std::time::Duration::from_secs(10);
 /// What a rival must have in a row from its start before the wait moves to it.
