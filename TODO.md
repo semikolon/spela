@@ -32,14 +32,15 @@ has not been shown to show anything. All requests to the outside go through `src
 Every deploy runs all of it first (`bin/test-all.sh`, once per state of the code). The first plays in the browser found two faults nobody had
 met by name: a plain H.264 release got an address the page never opens, and a drag into the last minute hung.
 
-**Next, in this order:**
-1. **The page itself, in a real browser without a window** (Chrome with `--headless=new`, driven from node over its DevTools socket, skipped where
-   missing): search, click, Cancel, Stop, two quick clicks, and which `vlc://` address it opens. `player.rs` is a copy of `openInVlc` and can drift from it.
-2. **A real VLC through the real launcher and bridge**, in the maintainer's dotfiles (`tests/`), against this same world: never with sound or a window
+`tests/plays/screen.rs` types and clicks in the page itself, in a browser without a window that cannot reach the owner's VLC. It found that every
+download speed shown was an eighth of the real one, and that an episode typed under *Movies* found nothing.
+
+**Next:**
+1. **A real VLC through the real launcher and bridge**, in the maintainer's dotfiles (`tests/`), against this same world: never with sound or a window
    (`-I dummy --vout dummy --no-audio`), and never while the owner has a film open, since the bridge, the music pause and the status pill follow VLC.
-3. **More plays from the history** (`git log -i --grep=fix`): a library film, *Continue* and *New episodes* on the start page, a marked release (cam, dub, another
-   year) that must not play by itself, Dolby Vision profile 5, Cancel while waiting, the disk filling up, HEVC in the browser, the Chromecast's own answers.
-   Each with its line in `bin/put-old-faults-back.py`; the MP4 with its index last, Stop in the browser and the two quick taps there have none yet.
+2. **More plays from the history** (`git log -i --grep=fix`), when one of these is touched: a library film, Dolby Vision profile 5, the disk filling up, HEVC in the
+   browser, the Chromecast's own answers. Each with its line in `bin/put-old-faults-back.py`; the MP4 with its index last, Stop in the browser and the two quick
+   taps there have none yet.
 
 ### Faster starts: what comes next
 

@@ -117,13 +117,17 @@ impl Screen {
 
     /// Types a title. The page opens under Movies; an episode code moves it to TV.
     fn search(&mut self, what: &str) {
+        self.type_in(what);
+        self.until("!!document.querySelector('#searchOut .play, #searchOut .state .big')");
+    }
+
+    fn type_in(&mut self, what: &str) {
         self.js("(()=>{ window.__before=document.querySelector('#searchOut').innerHTML; const q=document.querySelector('#q'); q.focus(); q.select(); })()");
         writeln!(self.to, "{}", json!({"type": what, "js": "true"})).unwrap();
         self.line();
         self.until(
             "document.querySelector('#searchOut').innerHTML!==window.__before
-             && !document.querySelector('#searchOut .skeleton')
-             && !!document.querySelector('#searchOut .play, #searchOut .state .big')",
+             && !document.querySelector('#searchOut .skeleton')",
         );
     }
 
@@ -284,4 +288,46 @@ async fn when_no_source_works_the_page_says_so() {
     s.click("#searchOut .play");
     s.click("#errBack");
     assert_eq!(s.opened(), Vec::<String>::new());
+}
+
+/// A copy filmed in a cinema never plays by itself: where there is nothing better the card has no
+/// play button and says why, and a click on the row itself still plays it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cam_copy_plays_only_when_it_is_picked() {
+    let mut w = World::new().await;
+    let cam = w
+        .release(
+            "tt9000002",
+            good("Paper.Moons.2026.1080p.HDCAM.x264-GRP", 90),
+        )
+        .await;
+    w.start().await;
+    let Some(mut s) = Screen::at(&w) else { return };
+    s.type_in("Paper Moons");
+    s.until("!!document.querySelector('#searchOut .src')");
+    assert_eq!(
+        s.js("!!document.querySelector('#searchOut .play')"),
+        json!(false)
+    );
+    assert_eq!(
+        s.js("!!document.querySelector('#searchOut .camnote')"),
+        json!(true)
+    );
+    s.row(0);
+    assert!(s.opens().contains(&cam.hash));
+}
+
+/// The start page leads back to what was left half seen.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_page_leads_back_to_a_half_seen_episode() {
+    let mut w = World::new().await;
+    w.release(E1, good(&uhd(1, "GRP"), 80)).await;
+    w.start().await;
+    let page = crate::player::Page::at(&w);
+    for at in [60., 1200.] {
+        Vlc::reports(&page, "Harbour Lights S01E01", "tt9000001", at, 2800.).await;
+    }
+    let Some(mut s) = Screen::at(&w) else { return };
+    s.js("location.hash='#/home'");
+    s.until("(document.querySelector('#continueRow')?.innerText||'').includes('Harbour Lights')");
 }
