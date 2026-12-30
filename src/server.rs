@@ -97,7 +97,7 @@ pub struct ServerState {
     /// fresh race on every tick.
     pub vlc_raced: Mutex<HashSet<usize>>,
     /// The release running beside a slow pick, by the pick's magnet.
-    pub vlc_rivals: Mutex<HashMap<String, Rival>>,
+    pub vlc_rivals: Mutex<HashMap<String, Rivals>>,
     /// Titles whose likely plays were looked up ahead of a search, and when (`prepare_play`).
     pub prepared: Mutex<HashMap<String, Instant>>,
     /// In-flight torrent starts, keyed by magnet. See `begin_or_poll_start`.
@@ -2244,29 +2244,106 @@ async fn maybe_race_sources_for_vlc(state: &SharedState, rid: usize) -> Option<u
 /// How long a pick may wait for its first piece before an equally good release is started
 /// beside it. With peers that deliver, half the first pieces came within 1 s of the start.
 const RIVAL_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// When neither the pick nor the first rival has sent anything for this long, one more equal
+/// is started. On 30 December two silent releases of an episode cost 27 s while others stood by.
+const NEXT_RIVAL_AFTER: std::time::Duration = std::time::Duration::from_secs(4);
+const MAX_RIVALS: usize = 2;
 /// A rival nobody has asked about for this long is stopped: the wait it served is over.
 const RIVAL_UNATTENDED: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// A second release started beside a slow pick (a hedged request, as in "The Tail at Scale").
+/// A result's id, magnet and file index: what it takes to start it.
+type Release = (usize, String, Option<u32>);
+
+/// Releases started beside a slow pick (hedged requests, as in "The Tail at Scale").
 #[derive(Clone)]
-pub struct Rival {
-    /// None: there is no equal, or this wait is itself the result of a switch.
-    release: Option<(usize, String, Option<u32>)>,
+pub struct Rivals {
+    /// Empty: there is no equal, or this wait is itself the result of a switch.
+    releases: Vec<Release>,
+    newest: Instant,
     asked: Instant,
 }
 
-/// The result an unlucky pick may be traded for, chosen by seeds among its equals
-/// (`search::is_an_equal_release`). Never one ranked above the pick: that one was passed over.
-fn rival_for(
+impl Rivals {
+    fn new(releases: Vec<Release>) -> Self {
+        let now = Instant::now();
+        Self {
+            releases,
+            newest: now,
+            asked: now,
+        }
+    }
+}
+
+/// The results an unlucky pick may be traded for, best seeded first: its equals
+/// (`search::is_an_equal_release`), never one ranked above the pick, which was passed over.
+fn rivals_for(
     results: &[crate::search::TorrentResult],
     id: usize,
-) -> Option<&crate::search::TorrentResult> {
-    let pick = results.iter().find(|r| r.id == id)?;
-    results
+) -> Vec<&crate::search::TorrentResult> {
+    let Some(pick) = results.iter().find(|r| r.id == id) else {
+        return Vec::new();
+    };
+    let mut equals: Vec<_> = results
         .iter()
         .filter(|r| r.id > id && !r.magnet.is_empty() && r.info_hash != pick.info_hash)
         .filter(|r| crate::search::is_an_equal_release(r, pick))
-        .max_by_key(|r| (r.seeds, std::cmp::Reverse(r.id)))
+        .collect();
+    equals.sort_by_key(|r| (std::cmp::Reverse(r.seeds), r.id));
+    // Two files of one torrent share its peers, so the second would add nothing.
+    let mut seen = std::collections::HashSet::new();
+    equals.retain(|r| seen.insert(r.info_hash.clone()));
+    equals
+}
+
+/// The next release to start beside a silent pick, if it is time for one.
+fn next_rival(
+    results: &[crate::search::TorrentResult],
+    id: usize,
+    running: &[Release],
+    since_newest: std::time::Duration,
+    anything_arrived: bool,
+) -> Option<Release> {
+    let due = match running.len() {
+        0 => true, // the caller has waited RIVAL_AFTER
+        n => n < MAX_RIVALS && since_newest >= NEXT_RIVAL_AFTER && !anything_arrived,
+    };
+    due.then(|| {
+        rivals_for(results, id)
+            .into_iter()
+            .find(|r| running.iter().all(|(_, m, _)| *m != r.magnet))
+            .map(|r| (r.id, r.magnet.clone(), r.file_index))
+    })?
+}
+
+/// Whether a release that was started has sent anything over the network.
+fn has_sent_something(state: &SharedState, release: &Release) -> bool {
+    started_torrent(state, &release.1)
+        .and_then(|tid| state.torrent_engine.progress(tid))
+        .is_some_and(|p| p.bytes_fetched > 0 || p.finished)
+}
+
+fn rivals_of(state: &SharedState, id: usize, pin: VlcPin<'_>) -> Vec<Release> {
+    if lock_recover(&state.vlc_rivals).is_empty() {
+        return Vec::new();
+    }
+    magnet_of(state, id, pin)
+        .and_then(|pick| {
+            lock_recover(&state.vlc_rivals)
+                .get(&pick)
+                .map(|r| r.releases.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn has_rivals(state: &SharedState, id: usize, pin: VlcPin<'_>) -> bool {
+    !rivals_of(state, id, pin).is_empty()
+}
+
+/// Whether one of the releases beside this pick is delivering.
+fn a_rival_delivers(state: &SharedState, id: usize, pin: VlcPin<'_>) -> bool {
+    rivals_of(state, id, pin)
+        .iter()
+        .any(|r| has_sent_something(state, r))
 }
 
 /// The result to move this wait to, once its rival can be opened while the pick cannot.
@@ -2293,34 +2370,60 @@ async fn rival_that_opens_first(
             r.clone()
         })
     };
-    let rival = match known {
-        Some(r) => r,
-        None => {
-            if waited < RIVAL_AFTER || opening > 0 {
-                return None;
-            }
-            let search = vlc_search(state, pin)?;
-            let release =
-                rival_for(&search.results, id).map(|r| (r.id, r.magnet.clone(), r.file_index));
-            if let Some((rid, _, _)) = &release {
-                tracing::info!(
-                    "vlc: result #{id} has nothing of its opening after {}s, starting result #{rid} beside it",
-                    waited.as_secs()
-                );
-            }
-            let rival = Rival {
-                release,
-                asked: Instant::now(),
-            };
-            lock_recover(&state.vlc_rivals).insert(pick.clone(), rival.clone());
-            if rival.release.is_some() {
-                tokio::spawn(stop_unattended_rival(state.clone(), pick.clone()));
-            }
-            rival
+    let first = known.is_none();
+    if first && (waited < RIVAL_AFTER || opening > 0) {
+        return None;
+    }
+    let mut rivals = known.unwrap_or_else(|| Rivals::new(Vec::new()));
+    // Empty and known: no equal, or a wait that has been moved already.
+    if first || !rivals.releases.is_empty() {
+        let arrived = opening > 0 || rivals.releases.iter().any(|r| has_sent_something(state, r));
+        let search = vlc_search(state, pin)?;
+        let since = rivals.newest.elapsed();
+        if let Some(next) = next_rival(&search.results, id, &rivals.releases, since, arrived) {
+            tracing::info!(
+                "vlc: result #{id} has nothing of its opening after {}s, starting result #{} beside it",
+                waited.as_secs(),
+                next.0
+            );
+            rivals.releases.push(next);
+            rivals.newest = Instant::now();
         }
-    };
-    let (rid, magnet, rfi) = rival.release?;
-    let StartState::Ready(rtid) = begin_or_poll_start(state, &magnet, rfi) else {
+        lock_recover(&state.vlc_rivals).insert(pick.clone(), rivals.clone());
+        if first && !rivals.releases.is_empty() {
+            tokio::spawn(stop_unattended_rivals(state.clone(), pick.clone()));
+        }
+    }
+    let mut winner = None;
+    for release in &rivals.releases {
+        if let Some((tid, have)) = opens(state, release).await {
+            winner = Some((release.clone(), tid, have));
+            break;
+        }
+    }
+    let ((rid, magnet, _), rtid, have) = winner?;
+    tracing::info!(
+        "vlc: result #{rid} has {} MiB of its opening, result #{id} has {}: switching",
+        have / 1048576,
+        opening / 1048576
+    );
+    {
+        let mut all = lock_recover(&state.vlc_rivals);
+        all.remove(&pick);
+        all.insert(magnet.clone(), Rivals::new(Vec::new()));
+    }
+    let losers = rivals.releases.into_iter().map(|(_, m, _)| m);
+    for loser in losers.filter(|m| *m != magnet).chain([pick]) {
+        tokio::spawn(stop_once_started(state.clone(), loser, rtid));
+    }
+    Some(rid)
+}
+
+/// Whether VLC could open this release now: its torrent and how much of its opening is here.
+async fn opens(state: &SharedState, release: &Release) -> Option<(u32, u64)> {
+    let (_, magnet, rfi) = release;
+    let rfi = *rfi;
+    let StartState::Ready(rtid) = begin_or_poll_start(state, magnet, rfi) else {
         return None;
     };
     let rfi = rfi.unwrap_or(0);
@@ -2353,27 +2456,7 @@ async fn rival_that_opens_first(
     };
     // It wins by being openable, never by being ahead: 8 MB from one slow peer once took the
     // wait away from a source that had only just been found (2026-12-30).
-    if !vlc_opening_ready(false, ends, target > 0 && have >= target, early) {
-        return None;
-    }
-    tracing::info!(
-        "vlc: result #{rid} has {} MiB of its opening, result #{id} has {}: switching",
-        have / 1048576,
-        opening / 1048576
-    );
-    {
-        let mut rivals = lock_recover(&state.vlc_rivals);
-        rivals.remove(&pick);
-        rivals.insert(
-            magnet.clone(),
-            Rival {
-                release: None,
-                asked: Instant::now(),
-            },
-        );
-    }
-    tokio::spawn(stop_once_started(state.clone(), pick, rtid));
-    Some(rid)
+    vlc_opening_ready(false, ends, target > 0 && have >= target, early).then_some((rtid, have))
 }
 
 /// The answer that moves the wait to another result; the remote follows it.
@@ -2402,7 +2485,7 @@ fn drop_rival(state: &SharedState, id: usize, pin: VlcPin<'_>) {
 fn drop_rival_of(state: &SharedState, pick: &str) {
     let dropped = lock_recover(&state.vlc_rivals).remove(pick);
     let keep = started_torrent(state, pick).unwrap_or(0);
-    if let Some((_, magnet, _)) = dropped.and_then(|r| r.release) {
+    for (_, magnet, _) in dropped.map(|r| r.releases).unwrap_or_default() {
         tokio::spawn(stop_once_started(state.clone(), magnet, keep));
     }
 }
@@ -2443,14 +2526,14 @@ async fn stop_once_started(state: SharedState, magnet: String, keep: u32) {
 
 /// Ends with the wait: when the rival was dropped or won, or `RIVAL_UNATTENDED` after the last
 /// poll, which is how a cancelled wait looks from here.
-async fn stop_unattended_rival(state: SharedState, pick: String) {
+async fn stop_unattended_rivals(state: SharedState, pick: String) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let asked = lock_recover(&state.vlc_rivals).get(&pick).map(|r| r.asked);
         match asked {
             None => return,
             Some(at) if at.elapsed() > RIVAL_UNATTENDED => {
-                tracing::info!("vlc: nobody waits any more, stopping the second release");
+                tracing::info!("vlc: nobody waits any more, stopping what ran beside the pick");
                 return drop_rival_of(&state, &pick);
             }
             Some(_) => {}
@@ -2915,7 +2998,7 @@ fn likely_plays(results: &[crate::search::TorrentResult]) -> Vec<&crate::search:
         return Vec::new();
     };
     let mut likely = vec![first];
-    likely.extend(rival_for(results, first.id));
+    likely.extend(rivals_for(results, first.id).first());
     if let Some(next) = playable.find(|r| likely.iter().all(|l| l.id != r.id)) {
         likely.push(next);
     }
@@ -13265,6 +13348,18 @@ async fn handle_vlc_ready(
             // 2026-08-27).
             StartState::Failed(e) => {
                 let dead = e.contains(crate::torrent_engine::NO_PEERS_ERROR);
+                let pin = VlcPin::from_query(&pin);
+                if dead && a_rival_delivers(&state, id, pin) {
+                    if let Some(winner) =
+                        rival_that_opens_first(&state, id, pin, 0, RIVAL_AFTER).await
+                    {
+                        return better_source(winner);
+                    }
+                    return Json(json!({
+                        "ready": false, "pct": 0, "open_pct": 0,
+                        "phase": "another source is on its way", "quality": probed,
+                    }));
+                }
                 tracing::warn!("VLC: torrent start failed for #{}: {}", id, e);
                 return Json(json!({
                     "ready": false, "pct": 0, "dead": dead,
@@ -13329,9 +13424,17 @@ async fn handle_vlc_ready(
     };
     let elapsed = first.elapsed().as_secs();
     let gate_secs = vlc_stall_gate_secs(total);
-    let no_delivery = vlc_source_is_stalled(delivered, peers, speed, elapsed, total, initializing);
-    let race_due =
-        !finished && !initializing && race_switch_is_warranted(delivered, peers, speed, elapsed);
+    // A silent source is not given up while an equal beside it delivers: the wait goes on until
+    // one of them opens.
+    let no_delivery = vlc_source_is_stalled(delivered, peers, speed, elapsed, total, initializing)
+        && !a_rival_delivers(&state, id, VlcPin::from_query(&pin));
+    // The race below holds this answer for up to `race_timeout_secs`. Where equals are already
+    // running beside the pick it would only hide them: one had its whole opening here for 20 s
+    // while the page waited for the race (Shōgun, 2026-12-30).
+    let race_due = !finished
+        && !initializing
+        && race_switch_is_warranted(delivered, peers, speed, elapsed)
+        && !has_rivals(&state, id, VlcPin::from_query(&pin));
     let judge_now = bytes == 0;
     if judge_now && no_delivery {
         tracing::warn!(
@@ -20169,7 +20272,8 @@ mod opening_progress_tests {
             r(4, "D.2160p.HEVC", 80, "9 GB"),
             r(5, "E.1080p.HEVC", 999, "9 GB"),
         ];
-        let rival = |list: &[crate::search::TorrentResult], id| rival_for(list, id).map(|r| r.id);
+        let rival =
+            |list: &[crate::search::TorrentResult], id| rivals_for(list, id).first().map(|r| r.id);
         let ahead = |list: &[crate::search::TorrentResult]| {
             likely_plays(list).iter().map(|r| r.id).collect::<Vec<_>>()
         };
@@ -20178,6 +20282,23 @@ mod opening_progress_tests {
         assert!(ahead(&[]).is_empty());
         assert_eq!(rival(&list, 2), Some(4), "never 1: he passed it over");
         assert_eq!(rival(&list, 4), None, "a smaller picture is no equal");
+
+        // Another equal is started only when nothing has come from those that run, and once each.
+        let next = |running: &[usize], secs, arrived| {
+            let of = |id: &usize| list.iter().find(|r| r.id == *id).unwrap();
+            let running: Vec<Release> = running
+                .iter()
+                .map(|id| (*id, of(id).magnet.clone(), None))
+                .collect();
+            let since = std::time::Duration::from_secs(secs);
+            next_rival(&list, 1, &running, since, arrived).map(|r| r.0)
+        };
+        assert_eq!(next(&[], 0, false), Some(4), "the best seeded equal first");
+        assert_eq!(next(&[4], 1, false), None, "it has had one second");
+        assert_eq!(next(&[4], 4, true), None, "something is arriving");
+        assert_eq!(next(&[4], 4, false), Some(3), "both are silent");
+        assert_eq!(next(&[4, 3], 60, false), None, "never more than two");
+
         list[3].info_hash = list[1].info_hash.clone();
         assert_eq!(rival(&list, 2), Some(3), "the same torrent is no rival");
         list[2].magnet.clear();
