@@ -8,7 +8,7 @@ fault nobody sees means a test that shows nothing. Run after changing a test or 
     bin/put-old-faults-back.py pin gone   only these
 
 Needs a committed tree, since it edits the sources for as long as each test runs."""
-import pathlib, re, subprocess, sys
+import pathlib, re, signal, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 S, T = "src/server.rs", "src/torrent_engine.rs"
@@ -28,13 +28,14 @@ FAULTS = [
     ("rival", S, "        0 => true, // the caller has waited RIVAL_AFTER", "        0 => false,", "a_starved_source"),
     ("on-the-page", S, "    // vlc_stream_title", "", "a_film_from_the_disk_counts"),
     ("index-down", "src/search.rs", "Ok(v) if status.is_success() && v[\"streams\"].is_array() => {", "Ok(v) if status.is_success() => {", "when_the_index_is_down"),
-    ("dead", S, "        && !a_rival_delivers(&state, id, VlcPin::from_query(&pin));", "        && !a_rival_delivers(&state, id, VlcPin::from_query(&pin)) && false;", "a_dead_source_is_passed_by"),
+    ("dead", T, "const METADATA_TIMEOUT: Duration = Duration::from_secs(20);", "const METADATA_TIMEOUT: Duration = Duration::from_secs(6000);", "a_dead_source_is_passed_by"),
     ("status-title", S, "        g.as_ref().map(|(_, t, i)| (t.clone(), i.clone()))\n    };\n    match &app_state.current", "        g.as_ref().filter(|(at, _, _)| at.elapsed().as_secs() < 30).map(|(_, t, i)| (t.clone(), i.clone()))\n    };\n    match &app_state.current", "a_film_from_the_disk_counts"),
-    ("restart-wait", "src/torrent_stream.rs", 'if msg.contains("initializing") && tokio::time::Instant::now() < deadline {', 'if false && tokio::time::Instant::now() < deadline {', "a_restart_does_not_end"),
+    ("restart", T, "            if handle.is_paused() && !is_checking_files(&handle) {", "            if false && handle.is_paused() {", "a_restart_does_not_end"),
     ("browser-direct", S, 'matches!(target, "chromecast" | "phone")', 'matches!(target, "chromecast")', "an_episode_plays_in_the_browser"),
     ("last-minute", S, "if all_there || converted_to_the_end(&hls_dir) {", "if all_there {", "a_drag_forward"),
 ]
 
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that a stop, too, takes the fault out
 chosen = sys.argv[1:]
 unseen = 0
 for name, file, rule, before, test in FAULTS:
@@ -48,7 +49,7 @@ for name, file, rule, before, test in FAULTS:
         continue
     path.write_text(source.replace(rule, before))
     try:
-        r = subprocess.run(["nice", "cargo", "test", "--test", "plays", test], cwd=root, capture_output=True, text=True)
+        r = subprocess.run(["nice", "cargo", "test", "--test", "plays", test], cwd=root, capture_output=True, text=True, timeout=400)
     finally:
         path.write_text(source)
     out = r.stdout + r.stderr

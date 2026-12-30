@@ -290,7 +290,11 @@ impl Vlc {
                 r.status()
             );
             let mut body = r.bytes_stream();
-            while let Some(Ok(piece)) = body.next().await {
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(40), body.next()).await;
+                let next =
+                    next.unwrap_or_else(|_| panic!("the film stands still at byte {}", got.len()));
+                let Some(Ok(piece)) = next else { break };
                 got.extend(&piece);
                 longest = longest.max(last.elapsed());
                 last = Instant::now();

@@ -226,16 +226,15 @@ async fn two_episodes_of_one_pack_are_two_films() {
     }
 }
 
-/// 27 August 2026: the best source had no peers, and the page waited on it for ever.
+/// 27 August 2026: the best source had no peers, and the page waited on it for ever. The next one is
+/// half its size, so no equal, and nothing was started beside it either.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_source_is_passed_by() {
     let mut w = World::new().await;
     let whole = film(Subs::English, Shape::Mkv, false);
+    let twice = film(Subs::English, Shape::Mkv, true);
     let dead = w
-        .release(
-            E1,
-            Release::of(&uhd(1, "DEAD"), whole.clone(), 500, Swarm::Nobody),
-        )
+        .release(E1, Release::of(&uhd(1, "DEAD"), twice, 500, Swarm::Nobody))
         .await;
     let alive = w
         .release(E1, Release::of(&uhd(1, "ALIVE"), whole, 40, Swarm::Fast))
@@ -293,9 +292,9 @@ async fn a_restart_does_not_end_a_film_still_downloading() {
     let mut w = World::new().await;
     let r = Release::of(
         &uhd(1, "GRP"),
-        film(Subs::English, Shape::Mkv, false),
+        film(Subs::English, Shape::Mkv, true),
         80,
-        Swarm::Slow(60),
+        Swarm::Slow(90),
     );
     let e1 = w.release(E1, r).await;
     w.start().await;
@@ -306,7 +305,7 @@ async fn a_restart_does_not_end_a_film_still_downloading() {
         .await
         .unwrap();
     let vlc = Vlc::open(&h).await;
-    let watching = tokio::spawn(async move { vlc.watch(0, 100 * MIB, 2.5).await });
+    let watching = tokio::spawn(async move { vlc.watch(0, 200 * MIB, 3.).await });
     tokio::time::sleep(Duration::from_secs(4)).await;
     w.restart().await;
     let (got, longest) = watching.await.expect("the film went on");
