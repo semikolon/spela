@@ -49,7 +49,7 @@ pub enum Shape {
 pub fn film(subs: Subs, shape: Shape, long: bool) -> PathBuf {
     static MAKING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = MAKING.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("films-2");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("films-3");
     std::fs::create_dir_all(&dir).unwrap();
     let ending = if shape == Shape::Mkv { "mkv" } else { "mp4" };
     let out = dir.join(format!("{subs:?}-{long}.{ending}"));
@@ -67,7 +67,7 @@ pub fn film(subs: Subs, shape: Shape, long: bool) -> PathBuf {
             .args(["-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000"])
             .args([
                 "-t",
-                &FILM_SECS.to_string(),
+                &secs.to_string(),
                 "-c:v",
                 "libx264",
                 "-preset",
