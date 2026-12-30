@@ -200,8 +200,14 @@ async fn typing_a_title_and_pressing_play_opens_it_in_vlc() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_means_that_nothing_opens() {
     let mut w = World::new().await;
-    w.release(E1, dead(&uhd(1, "DEAD"), 90)).await;
-    w.release(E1, good(&uhd(1, "ALIVE"), 40)).await;
+    // Ready some ten seconds after the click, so well within the half minute waited below.
+    let slow = Release::of(
+        &uhd(1, "SLOW"),
+        film(Subs::English, Shape::Mkv, false),
+        80,
+        Swarm::Slow(15),
+    );
+    w.release(E1, slow).await;
     w.start().await;
     let Some(mut s) = Screen::at(&w) else { return };
     s.search("Harbour Lights S01E01");
