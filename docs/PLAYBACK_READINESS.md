@@ -55,12 +55,12 @@ deliberate play choice. ▶ on the start page searches and plays in one go, with
 so the first Continue row and the first New Episodes row are looked up when the page is asked for, and the
 next episode when `/up-next` is (`prepare_play`, at most every 25 minutes a title).
 
-**The first and the last piece are shared.** A reader can use nothing of a piece before all of it is
-here, and one peer used to fetch a whole piece of 8 to 16 MB alone. In our librqbit fork up to three peers
-fetch different parts of the first two pieces a stream waits for, from the outset. Later pieces get help
-only when they are late, since sharing every piece fetched the file 2.3 times over. A chunk that one peer was asked
-for is asked of another only when that one has almost nothing else to do. Four equal seeders and one 4 MB
-piece: 0.4 s instead of 3.2 s, with 1.14 times the file fetched (`e2e_stream.rs` in the fork).
+**What is here is asked, not read.** Readiness asks the torrent's piece map (`available_from` in our librqbit) and answers at once.
+Until 2026-12-30 it read the opening and waited for what was missing, since librqbit could not be asked: every source a poll looked
+at cost up to 1.2 s. The lasting reader (`hold_opening`) is what keeps those pieces first in line now.
+
+**Sharing the first piece between peers is not in force** (`TODO.md` § Faster starts). A test between sessions on one machine cannot show
+what a waiting peer loses: put a distance between them (`far_away` in the fork's `e2e_stream.rs`), and let real films decide.
 
 **A slow first piece.** A pick with nothing of its opening after 2 s gets an equal started beside it
 (`rivals_for`): the same resolution, 0.7 to 1.5 times its bytes, ranked below it, the best seeded. When neither has
