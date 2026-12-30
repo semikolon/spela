@@ -121,7 +121,7 @@ enum Commands {
     },
     /// Stop current stream
     Stop,
-    /// Terminate spela's ffmpeg transcode workers + orphan pre-v3.3.0 webtorrent-cli processes without deleting media
+    /// Terminate spela's ffmpeg transcode workers without deleting media
     KillWorkers,
     /// Show playback status
     Status,
@@ -383,10 +383,9 @@ async fn main() {
             return;
         }
         Commands::KillWorkers => {
-            let (webtorrent_pids, ffmpeg_pids) = torrent::kill_all_workers();
+            let ffmpeg_pids = torrent::kill_spela_ffmpeg_workers();
             let val = json!({
                 "status": "workers_terminated",
-                "webtorrent_pids": webtorrent_pids,
                 "ffmpeg_pids": ffmpeg_pids,
                 "media_deleted": false,
             });
@@ -1054,20 +1053,12 @@ fn print_human(val: &Value) {
             }
         }
         if status == "workers_terminated" {
-            let webtorrent = val
-                .get("webtorrent_pids")
-                .and_then(|v| v.as_array())
-                .map(|pids| pids.len())
-                .unwrap_or(0);
             let ffmpeg = val
                 .get("ffmpeg_pids")
                 .and_then(|v| v.as_array())
                 .map(|pids| pids.len())
                 .unwrap_or(0);
-            println!(
-                "  Sent SIGTERM to {} WebTorrent worker(s) and {} ffmpeg worker(s).",
-                webtorrent, ffmpeg
-            );
+            println!("  Sent SIGTERM to {} ffmpeg worker(s).", ffmpeg);
             println!("  Media deleted: false");
             return;
         }

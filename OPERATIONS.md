@@ -341,14 +341,12 @@ bounding the worker cgroup.
 ## Emergency Checklist
 
 Use this only when the host is under pressure and spela-owned ffmpeg workers
-(or orphan pre-v3.3.0 webtorrent-cli processes on a host that never restarted
-post-migration) appear orphaned:
+appear orphaned:
 
 ```bash
 # Current-version target: ffmpeg subprocesses parented by spela.
-# Backwards-compat target: any lingering Node webtorrent-cli from pre-v3.3.0.
-pgrep -af 'ffmpeg.*\(transcoded_hls\|spela\)|WebTorrent|webtorrent'
-for pid in $(pgrep -f 'ffmpeg.*\(transcoded_hls\|spela\)|WebTorrent|webtorrent'); do
+pgrep -af 'ffmpeg.*\(transcoded_hls\|spela\)'
+for pid in $(pgrep -f 'ffmpeg.*\(transcoded_hls\|spela\)'); do
   ps -p "$pid" -o pid,ppid,user,stat,etime,pcpu,pmem,rss,comm,args
 done
 ```
@@ -359,7 +357,7 @@ gracefully:
 ```bash
 spela kill-workers --human
 # Equivalent shell fallback if the binary isn't available:
-pkill -TERM -f 'ffmpeg.*\(transcoded_hls\|spela\)|WebTorrent|webtorrent'
+pkill -TERM -f 'ffmpeg.*\(transcoded_hls\|spela\)'
 # librqbit session is in-process; if the spela binary itself is wedged,
 # a full `sudo systemctl restart spela` is the canonical recovery.
 ```

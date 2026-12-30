@@ -7,6 +7,7 @@
 
 mod browser;
 mod player;
+mod screen;
 mod world;
 
 use std::time::Duration;

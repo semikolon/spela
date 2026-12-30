@@ -1396,8 +1396,7 @@ async fn require_host_header(
 /// `app_state.current` is by definition stale and gets cleared. `pid == 0`
 /// is Local Bypass (no worker); we can't easily tell from disk whether
 /// ffmpeg/HLS state is still meaningful, so we conservatively clear that
-/// too. Belt-and-suspenders: kill any lingering Node webtorrent processes
-/// from pre-v3.3.0 deployments that may still be running after an upgrade.
+/// too.
 fn reconcile_session_state_on_startup(state_dir: &PathBuf) -> Option<CurrentStream> {
     let mut app_state = AppState::load(state_dir);
     // Aug 4 2026 — take (not just clear) the stale stream so run_server can decide
@@ -1409,13 +1408,6 @@ fn reconcile_session_state_on_startup(state_dir: &PathBuf) -> Option<CurrentStre
     if stale.is_some() {
         tracing::warn!("Clearing stale current stream on startup (fresh librqbit session)");
         let _ = app_state.save(state_dir);
-    }
-    let killed = torrent::kill_lingering_webtorrent_workers();
-    if !killed.is_empty() {
-        tracing::warn!(
-            "Terminated lingering pre-v3.3.0 webtorrent workers on startup: {:?}",
-            killed
-        );
     }
     // webtorrent.pid is obsolete since v3.3.0; remove if present.
     let _ = std::fs::remove_file(state_dir.join("webtorrent.pid"));
@@ -5293,10 +5285,6 @@ fn do_cleanup(state: &SharedState) {
     // reading must not leak into the next stream's scrubber (the title-match
     // guard in handle_get_position also covers this, but clearing is cleaner).
     *lock_recover(&state.live_position) = None;
-    // Kill any lingering ffmpeg or python http servers
-    let _ = std::process::Command::new("pkill")
-        .args(["-f", "python3 -m http.server 8889"])
-        .output();
     // 2026-07-04: kill ANY ffmpeg still writing to the HLS scratch dir — not
     // just the tracked `state.ffmpeg_pid`. An ORPHAN transcode (e.g. one left
     // by a /play whose future was cancelled — the pre-300s-timeout proxy-abort
@@ -5315,17 +5303,7 @@ fn do_cleanup(state: &SharedState) {
     // Scoping to the full `<media_dir>/transcoded_hls` path makes the two
     // instances' patterns mutually non-matching (`media/transcoded_hls` is not
     // a substring of `media-test/transcoded_hls` and vice-versa).
-    {
-        let mut md = state.media_dir.clone();
-        if let Ok(stripped) = md.strip_prefix("~/") {
-            if let Some(home) = dirs::home_dir() {
-                md = home.join(stripped);
-            }
-        }
-        let md = std::fs::canonicalize(&md).unwrap_or(md);
-        let scoped = md.join("transcoded_hls");
-        crate::platform::kill_ffmpeg_writing(&scoped);
-    }
+    crate::platform::kill_ffmpeg_writing(&hls_scratch_dir(state));
 
     // --- CORRUPT-SOURCE DETECTION ---
     // Apr 30, 2026: scan ffmpeg.log for corruption symptoms (Hijack S02E05
@@ -7041,7 +7019,7 @@ async fn handle_status(State(state): State<SharedState>) -> Json<Value> {
             // the rare case of `current` lingering after a clean stop
             // (state file write race) doesn't claim "streaming" with
             // no torrent backing.
-            let ffmpeg_alive = crate::torrent::any_spela_ffmpeg_alive();
+            let ffmpeg_alive = crate::torrent::ffmpeg_alive_under(&hls_scratch_dir(&state));
             let torrent_alive = is_torrent_alive(&state, current.pid);
             let running = ffmpeg_alive && torrent_alive;
             Json(json!({
@@ -15174,7 +15152,7 @@ fn get_current_device(state: &ServerState) -> String {
 
 // Removed May 7, 2026 — `is_process_running(pid)` compared a librqbit
 // torrent ID against the OS PID space and "worked" only by coincidence.
-// `handle_status` now uses `crate::torrent::any_spela_ffmpeg_alive` +
+// `handle_status` now uses `crate::torrent::ffmpeg_alive_under` +
 // `is_torrent_alive` for a real liveness signal. If you find yourself
 // reaching for the old helper, you almost certainly want one of those.
 
@@ -15199,6 +15177,19 @@ fn should_use_hls_for_playback(
         || has_intro
         || has_subtitles
         || is_local
+}
+
+/// Where this server's ffmpeg writes its pieces, as a full path.
+fn hls_scratch_dir(state: &ServerState) -> PathBuf {
+    let mut md = state.media_dir.clone();
+    if let Ok(stripped) = md.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            md = home.join(stripped);
+        }
+    }
+    std::fs::canonicalize(&md)
+        .unwrap_or(md)
+        .join("transcoded_hls")
 }
 
 /// Has ffmpeg written the last piece of every variant? It closes a playlist when it ends.

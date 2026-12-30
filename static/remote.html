@@ -2966,6 +2966,8 @@ async function resolvePending(key,watched,card){
 let dT;
 $("#q").addEventListener("input",e=>{ const q=e.target.value.trim();
   clearTimeout(dT); dT=setTimeout(()=>{ S.search.q=q; rememberSearchInUrl(q);
+    // An episode is never a film: "… S01E08" typed under Movies answered "No movie found".
+    if(S.mode==="movie" && /\bs\d{1,3}e\d{1,3}\b/i.test(q)) setMode("tv");
     if(q){ runSearch(q); } else { $("#searchOut").innerHTML=""; loadRecent(); loadPending(); loadFollowing(); } },300); });
 
 // Mark the shown movie/series watched (search detail button). Show-level for a

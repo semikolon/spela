@@ -10,8 +10,11 @@
 //
 // What's left here is the generic process-PID utilities that the rest of
 // spela still needs for **ffmpeg** lifecycle (the transcoder is still a
-// subprocess) plus a defense-in-depth sweep for any pre-v3.3.0 webtorrent
-// orphans that may still be running on a host that just upgraded.
+// subprocess).
+//
+// Nothing is stopped for having another program's name in its command line: a sweep for
+// old `webtorrent` workers ran at every start until 2026-12-30, months after the last
+// one, and would have stopped any program, editor or search that mentioned the word.
 
 use std::collections::HashSet;
 
@@ -23,11 +26,6 @@ use std::collections::HashSet;
 const SPELA_FFMPEG_PROCESS_PATTERN: &str =
     "ffmpeg.*transcoded_aac\\.mp4|transcoded_aac\\.mp4|ffmpeg.*transcoded_hls|transcoded_hls/playlist\\.m3u8";
 
-// Pre-v3.3.0 spela ran the Node `webtorrent-cli`; on first boot after
-// upgrade there may still be one running from a stale launchd session.
-// `reconcile_session_state_on_startup` fires this once at server start.
-const LEGACY_WEBTORRENT_PROCESS_PATTERN: &str = "WebTorrent|webtorrent";
-
 /// Kill a process by PID (SIGTERM).
 pub fn kill_pid(pid: u32) {
     crate::platform::terminate(pid);
@@ -38,23 +36,18 @@ pub unsafe fn kill_check(pid: u32) -> bool {
     crate::platform::is_alive(pid)
 }
 
-/// One-shot startup defense: kill any lingering Node webtorrent workers
-/// from pre-v3.3.0 deployments that survived an upgrade. Returns the PIDs
-/// terminated, for logging.
-pub fn kill_lingering_webtorrent_workers() -> Vec<u32> {
-    kill_matching(LEGACY_WEBTORRENT_PROCESS_PATTERN, &[])
-}
-
-/// Kill Spela-owned ffmpeg workers that write the transient transcode artifact.
+/// Kill Spela-owned ffmpeg workers that write the transient transcode artifact
+/// (`spela kill-workers`, the emergency path in OPERATIONS.md). Sends SIGTERM and does
+/// not delete media or mutate playback state.
 pub fn kill_spela_ffmpeg_workers() -> Vec<u32> {
     kill_matching(SPELA_FFMPEG_PROCESS_PATTERN, &[])
 }
 
-/// Liveness check: is at least one Spela-owned ffmpeg worker producing
-/// HLS segments / fMP4 right now? This is the ground truth for "user
-/// is watching something" — if ffmpeg is dead, the cast pipeline is
-/// dead regardless of what the torrent engine says or what
-/// `app_state.current.pid` claims.
+/// Liveness check: is an ffmpeg producing HLS segments under `dir` right now?
+/// This is the ground truth for "user is watching something" — if ffmpeg is
+/// dead, the cast pipeline is dead regardless of what the torrent engine says
+/// or what `app_state.current.pid` claims. Under `dir`, since a second spela on
+/// the same machine has ffmpegs of its own.
 ///
 /// Used by `handle_status` to replace the legacy
 /// `is_process_running(current.pid)` check, which compared a librqbit
@@ -65,19 +58,8 @@ pub fn kill_spela_ffmpeg_workers() -> Vec<u32> {
 /// ffmpeg was actively encoding S05E06 to Fredriks TV. Ruby read the
 /// dead-status, narrated failure, retried, narrated success, retried,
 /// loop.
-pub fn any_spela_ffmpeg_alive() -> bool {
-    !pids_matching(SPELA_FFMPEG_PROCESS_PATTERN).is_empty()
-}
-
-/// Emergency worker-only cleanup. Sends SIGTERM and does not delete media or
-/// mutate playback state. Belt-and-suspenders for diagnostic flows
-/// (post-cast-failure, OPERATIONS.md emergency path); the normal lifecycle
-/// goes through `TorrentEngine::stop` for torrents and the reaper for ffmpeg.
-pub fn kill_all_workers() -> (Vec<u32>, Vec<u32>) {
-    (
-        kill_lingering_webtorrent_workers(),
-        kill_spela_ffmpeg_workers(),
-    )
+pub fn ffmpeg_alive_under(dir: &std::path::Path) -> bool {
+    !crate::platform::ffmpegs_writing(dir).is_empty()
 }
 
 fn pids_matching(pattern: &str) -> Vec<u32> {
@@ -107,7 +89,7 @@ mod tests {
     #[test]
     fn parse_pgrep_pids_ignores_non_pid_lines() {
         assert_eq!(
-            crate::platform::parse_pids("123\nnot-a-pid\n456 webtorrent\n0\n"),
+            crate::platform::parse_pids("123\nnot-a-pid\n456 ffmpeg\n0\n"),
             vec![123, 456]
         );
     }

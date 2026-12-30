@@ -201,15 +201,22 @@ pub fn parse_pids(output: &str) -> Vec<u32> {
         .collect()
 }
 
+/// The ffmpeg processes that are writing under `dir`.
+pub fn ffmpegs_writing(dir: &Path) -> Vec<u32> {
+    let dir = dir.to_string_lossy();
+    #[cfg(windows)]
+    let dir = path_pattern(&dir);
+    pids_matching(&format!("ffmpeg.*{dir}"))
+}
+
 /// Kill ffmpeg processes that are writing under `dir`.
 pub fn kill_ffmpeg_writing(dir: &Path) {
-    let dir = dir.to_string_lossy();
     #[cfg(unix)]
     let _ = std::process::Command::new("pkill")
-        .args(["-9", "-f", &format!("ffmpeg.*{dir}")])
+        .args(["-9", "-f", &format!("ffmpeg.*{}", dir.to_string_lossy())])
         .output();
     #[cfg(windows)]
-    for pid in pids_matching(&format!("ffmpeg.*{}", path_pattern(&dir))) {
+    for pid in ffmpegs_writing(dir) {
         terminate(pid);
     }
 }
