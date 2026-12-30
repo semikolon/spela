@@ -12,15 +12,15 @@ prefix through librqbit FileStream with bounded reads. With both container ends 
 the normal opening target is 64 MiB (bounded by file size). VLC opens before that on **measured
 delivery** (`EARLY_OPENINGS`): the faster the source delivers against the video's own bitrate, the
 less has to be here first, from 3 seconds of video at twice the bitrate over 1.5 s to 20 seconds at
-1.2 times over 6 s, which was the only early way until 2026-12-30. The rules behind it, from October:
+1.2 times over 6 s. The rules behind it:
 - Bytes already on disk are never a delivery. It counts `bytes_fetched`, what peers sent, as it
   arrives; `bytes_downloaded` grows by whole pieces, 8 to 16 MB, and over a second or two it makes a
   slow source look fast.
 - The source must deliver now, not only on average, and a pause, a file check or 15 s without a poll
   starts the measurement over.
 - An unknown bitrate keeps the 64 MiB. It is read from the file's first megabyte
-  (`transcode::probe_input`). Until 2026-12-30 it was known only from 100 MB on, so the early way
-  never applied.
+  (`transcode::probe_input`). Asked for by the release's
+  name it is known only from 100 MB on, and then the early way never applies.
 
 A completed torrent can bypass startup buffering. There is no 15%-of-file requirement.
 
@@ -43,8 +43,9 @@ late responses belonging to the old request. Show source claims provisionally, t
 replace them with information from the actual served file.
 
 **A poll never waits for something the download decides.** ffprobe on a file with its header here and the rest missing reads
-through every missing byte, minutes for a large file, so a file is probed only once its first 16 MB are here, and for at most
-5 s (`transcode::opening_is_here`, `run_probe`). A new question asked of an unfinished file goes through the same two.
+through every missing byte, minutes for a large file. So of an unfinished file it is handed only the beginning, from the first
+megabyte (`transcode::probe_input`), and gets at most 5 s. An MP4 whose index stands at its end is asked about itself once 16 MB
+are here (`opening_is_here`).
 
 **Before the click.** A shown result list has its likeliest plays looked up (`look_up_likely_plays`):
 the swarm is asked for the release's description and for peers, never for video, so a play starts with

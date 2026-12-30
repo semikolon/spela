@@ -16,9 +16,10 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
   switch in the remote.
 - The same helper is where the VLC relay belongs, so that VLC control works for others as well.
 
-### Faster starts: what comes next (from 30 December)
+### Faster starts: what comes next
 
-The rules in force: `docs/PLAYBACK_READINESS.md`. Before a play the list is looked up; VLC opens on measured delivery; a slow pick gets an
+The rules in force: `docs/PLAYBACK_READINESS.md`. The timing tools (search, click, VLC's reading, stalls, on a test copy) are in the
+maintainer's dotfiles, `tools/spela-start-timing/`. Before a play the list is looked up; VLC opens on measured delivery; a slow pick gets an
 equal beside it. Measured on a separate test copy, eight titles played the way VLC does: ready in 5 s with good peers and no stall, 40 s or
 more for a few with 26 to 32 claimed seeds. In order of what they give:
 
@@ -41,21 +42,13 @@ for a minute or two after a restart), a paused film, a Chromecast. Until each is
 
 ### 🔓 WATCH: the next large plays, for how fast they open
 
-A 25.8 GB episode took 3 min 40 s to open on 29 December. **Cause, proven:** the readiness poll asked ffprobe for the video's length
-when the first 3 MB had arrived, and ffprobe read through the missing 24 GB while the poll waited for it. The journal shows a
-poll every 2 s until 22:20:54 and the next at 22:24:17; with 4 MB of that file here ffprobe gives no answer in 25 s, with 8 MB it
-answers in 0.1 s. Now no file is probed before its first 16 MB are here, and no probe outlives 5 s (`transcode::opening_is_here`).
+**Look at:** `fastresume` is on, yet a known pack is read again whole at each restart, a minute or two for a large one, and a play in that
+time waits for it.
 
-**A second, separate weakness, fixed in our fork** (`semikolon/rqbit`, branch `streaming-urgent-pieces`): a piece comes from one peer and is
-taken over only after 10 times another peer's average, so one slow peer can hold up the opening while the rest streams past. Up
-to two more peers now help with the first four pieces a reader waits for, once a piece arrives at less than half the speed the
-helper would fetch it at. One slow seeder among three fast ones: the first 16 MiB in 2.5 s instead of 10.9 s. It was not what
-held up that episode. The published proposal ([rqbit #696](https://github.com/ikatson/rqbit/pull/696)) helps after one second
-whatever the piece's speed; the same test then fetched the file 2.3 times over.
-
-**After a restart** every known pack has its files checked, a minute or two for a large one. A play in that time used to start a second check,
-which left the pack without peers, and could be told *ready* because the pack had finished other episodes. Both fixed.
-To look at: `fastresume` is on, yet the whole pack is read again at each restart.
+**The rule for helping with a late piece** (our fork `semikolon/rqbit`, branch `streaming-urgent-pieces`): up to two more peers help with the
+first four pieces a reader waits for, once a piece arrives at less than half the speed the helper would fetch it at. One slow seeder among
+three fast ones: the first 16 MiB in 2.5 s instead of 10.9 s. The published proposal ([rqbit #696](https://github.com/ikatson/rqbit/pull/696))
+helps after one second whatever the piece's speed; the same test then fetched the file 2.3 times over.
 
 **Next:** at the next plays read the server's `vlc opening:` lines (how much is here in a row, whether the file's end is, how much in
 all): a gap between two lines longer than the poll's 2 s means something waits again. Then offer the joining rule upstream, on #696.
