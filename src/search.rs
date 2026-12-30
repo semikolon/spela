@@ -3744,7 +3744,7 @@ pub fn race_candidate_is_not_a_downgrade(candidate_title: &str, chosen_title: &s
 
 /// Is `other` the same picture as `pick`, so that whichever opens first may be played?
 ///
-/// The same resolution, and between three quarters and one and a half times its bytes once
+/// The same resolution, and between seven tenths and one and a half times its bytes once
 /// the codec is counted. A copy that plays only by hand is nobody's equal.
 pub(crate) fn is_an_equal_release(other: &TorrentResult, pick: &TorrentResult) -> bool {
     if other.plays_only_by_hand()
@@ -3754,7 +3754,7 @@ pub(crate) fn is_an_equal_release(other: &TorrentResult, pick: &TorrentResult) -
         return false;
     }
     match (weighted_bytes(other), weighted_bytes(pick)) {
-        (Some(o), Some(p)) => (0.75..=1.5).contains(&(o / p)),
+        (Some(o), Some(p)) => (0.7..=1.5).contains(&(o / p)),
         _ => false,
     }
 }

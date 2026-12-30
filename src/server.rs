@@ -2313,6 +2313,16 @@ async fn rival_that_opens_first(
     let engine = &state.torrent_engine;
     engine.hold_opening(rtid, rfi as usize);
     let (have, target) = engine.startup_buffer(rtid, rfi as usize).await;
+    // Measure its delivery from now on, so that a winner can open at once.
+    if let Some(p) = engine.progress(rtid) {
+        let now = Instant::now();
+        let mut progress = lock_recover(&state.vlc_buffer_progress);
+        let sample = progress
+            .entry((rtid, rfi))
+            .or_insert_with(|| BufferProgress::new(have, p.bytes_downloaded, now));
+        sample.polled_at = now;
+        sample.record_arrival(p.bytes_downloaded, now);
+    }
     if have < RIVAL_OPENING.min(target).max(1)
         || have <= opening.saturating_mul(2)
         || !engine.ends_present(rtid, rfi as usize).await
