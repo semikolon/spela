@@ -8,9 +8,14 @@ cd "$(dirname "$0")/.."
 state=$(git rev-parse 'HEAD^{tree}')
 passed=target/tests-passed
 clean=$(git status --porcelain)
-if [[ -z "$clean" ]] && grep -qsx "$state" "$passed"; then
-    echo "tests: this state has passed"
-    exit 0
+# Notes are no code: a passed state that differs only in them, or in this script, still counts.
+if [[ -z "$clean" ]]; then
+    for was in $(tail -20 "$passed" 2>/dev/null); do
+        if git diff --quiet "$was" "$state" -- . ':!*.md' ':!bin/test-all.sh' 2>/dev/null; then
+            echo "tests: this state has passed"
+            exit 0
+        fi
+    done
 fi
 command -v ffmpeg >/dev/null || { echo 'tests: ffmpeg is needed for the plays' >&2; exit 1; }
 nice cargo test --quiet

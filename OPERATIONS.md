@@ -39,8 +39,7 @@ over verbatim to ffmpeg workers and any future torrent backend.
 ## Invariants
 
 - Process cleanup and media cleanup are separate operations.
-- Emergency worker cleanup must terminate ffmpeg transcode workers (and any
-  orphan pre-v3.3.0 webtorrent-cli processes) only; it must not delete
+- Emergency worker cleanup must terminate ffmpeg transcode workers only; it must not delete
   media, mark files verified, or rewrite playback history. The librqbit
   session is in-process, so its analog is `TorrentEngine::stop(id, delete_files=false)`,
   which PAUSES the torrent rather than deleting it: the bytes
@@ -61,10 +60,9 @@ over verbatim to ffmpeg workers and any future torrent backend.
   (which starts at 0) keeps `pid == 0` as the Local Bypass sentinel
   (`shift_librqbit_id` / `unshift_librqbit_id` in `torrent_engine.rs`).
 - At server startup, stale resources that are not owned by active playback
-  should be reconciled and terminated with `SIGTERM`. spela performs a
-  one-shot webtorrent-cli orphan sweep on startup as a transition aid for
-  hosts upgrading from pre-v3.3.0; ffmpeg orphans from prior crashes are
-  caught by the `do_play` pre-start cleanup.
+  should be reconciled and terminated with `SIGTERM`. Only its own
+  conversions are stopped, found by the folder they write to; ffmpeg orphans
+  from prior crashes are caught by the `do_play` pre-start cleanup.
 - `SIGKILL` is an escalation path only after a grace period and should be
   logged.
 - Resource limits should be enforced outside the application as well, using a
@@ -142,8 +140,7 @@ over verbatim to ffmpeg workers and any future torrent backend.
 
 2. Worker-only cleanup:
    Provide a command or endpoint equivalent to `spela kill-workers` that
-   sends `SIGTERM` to spela-owned ffmpeg transcode workers (and orphan
-   pre-v3.3.0 webtorrent-cli processes) without touching files. Keep this
+   sends `SIGTERM` to spela-owned ffmpeg transcode workers without touching files. Keep this
    separate from `spela stop`. The librqbit session shuts down with spela
    itself, so the torrent-side analog is `systemctl restart spela` or
    `TorrentEngine::stop(id, false)` for a single torrent.
@@ -166,10 +163,7 @@ over verbatim to ffmpeg workers and any future torrent backend.
 5. Startup reconciliation:
    On `spela server` startup, kill stale ffmpeg workers from previous sessions
    if they are not owned by the current state. This protects against
-   abandoned SSH sessions and previous crashes. spela also performs a one-shot
-   sweep for orphan pre-v3.3.0 webtorrent-cli processes (transition aid; safe
-   to leave running indefinitely — no-ops on hosts that never had Node
-   webtorrent installed). librqbit's session does not persist torrents across
+   abandoned SSH sessions and previous crashes. librqbit's session does not persist torrents across
    spela restarts, so there is no librqbit-side stale-state class to
    reconcile.
 
