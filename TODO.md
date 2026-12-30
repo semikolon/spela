@@ -167,7 +167,7 @@ large size differences and Dolby Vision preference discussed below remain separa
   non-DV copy outranks a 6-seed DV one (Wonder Woman 1984). Seeds before the DV
   preference would restore the intent.
 
-- **A thin swarm leads once its original-language tag is read (seen 2026-10-06).** Kleo
+- **A thin swarm leads once its original-language tag is read.** Kleo
   S01E01 now leads with `...ITA.GER.1080p.NF.WEB-DL...MeM.GP.mkv` (3.28 GB, 1 seed) over
   `...GERMAN.1080p.WEBRip.x265-RARBG` (860 MB, 19 seeds). `GER` is now read as German, so
   the release is the original with a second track rather than a foreign one, and the
@@ -202,11 +202,9 @@ Mechanics in `CLAUDE.md` § Hard-Won Lessons.
   the banner should either not appear or clear by itself within seconds.
 - **The phone search bar on the device itself.** Measured in an emulated 375 px and 402 px
   viewport only.
-- **A deliberate tap on a cam row, played through to the end.** The rest of "No release
-  yet" was checked on 4 October against *Verity* (in cinemas since 30 September, six
-  sources, all cam): the server refused the play on both `/play` and the job API with
-  nothing started, and the remote's own code drew that result with the note and no ▶. What
-  was not done is letting a tapped cam row actually download and play.
+- **A deliberate tap on a cam row, played through to the end.** The refusal
+  and the note were checked on a film with only cam copies; letting a tapped cam row
+  download and play was not.
 
 **Open idea, not proposed yet: a crashed handler should say so.** A panic in a request
 handler closes the connection with no reply, which through the proxy is an HTTP 502. The
@@ -335,7 +333,7 @@ recurs; a recurrence with these paths closed would point at librqbit itself.
 
 ### 📌 NOTE — the subtitle warm logs once per readiness poll while waiting
 `no English subtitle found yet for <imdb>_eng` appears every ~1.5 s for the whole
-buffering window (observed 2026-09-14: a solid two-minute run in the journal). It
+buffering window (a two-minute run in the journal). It
 is BOUNDED — it stops when the wait does, and `sub_missing` already negative-caches
 the fetch itself — so this is log noise, not a leak or repeated work. Worth one
 line of suppression the next time `handle_vlc_ready` is open; not worth a trip of
@@ -396,7 +394,7 @@ The structural cure for the lifetime-history gap (see § Watch tracker for why i
 ### VLC audio/seek reliability
 - **Away-from-home playback — `spela-vlc` shipped on the laptop; fleet-ify it.** One-command watch on a VPN'd Mac: `~/.local/bin/spela-vlc "<title>" [--movie]` searches spela + opens the top source in VLC (`…/open.m3u`, subs+resume) → HDMI/Cast to a foreign TV (spela can't cast to a non-home-LAN TV). Currently the laptop-only + UNTRACKED → weave into dotfiles/`~/.local/bin` so every Mac gets it + it survives reprovision. Optional upgrade: install the `vlc://` handler on the laptop (fussy on Big Sur over SSH) so the web remote's "Open in VLC" button works one-tap there. Full: CLAUDE.md Hard-Won "Watching AWAY from home".
 
-- **Auto-subtitles on VLC — the live-verify RAN 2026-09-05 and FAILED; fixed, verified end to end.** VLC ignores `input-slave` from a playlist file, so the whole OpenSubtitles fallback had reached VLC exactly never (measured: same URL fetched as a CLI flag, zero requests from an m3u). The `vlc://` handler now passes `--input-slave`; subtitles are cached per episode key and warmed from `/vlc/{id}/ready` (cold 39.7 s → warm 0.007 s), and a missing one is negative-cached because VLC retries a failing slave ~4 times. The ranker also gained a language tier — a Polish AI-dub and a French MULTI had been outranking the plain English release on seeds alone. Full: CLAUDE.md Hard-Won "A subtitle reaches VLC only as a COMMAND-LINE flag". **Still open:** library→VLC subs (`/library/vlc.m3u` has no sub endpoint, so `--input-slave` is only attached for `open.m3u` plays).
+- **Subtitles for a library film in VLC.** `/library/vlc.m3u` has no subtitle endpoint, so `--input-slave` is only attached for `open.m3u` plays. How subtitles reach VLC: CLAUDE.md, *A subtitle reaches VLC only as a COMMAND-LINE flag*.
 - **Audio-drop device pin: one live check left.** Confirm that the pin (`--auhal-audio-device`, resolved fresh at each launch by the DAC's stable UID) holds across a real reboot or replug that shifts the DAC's CoreAudio id; the resolver handles it by construction, unproven on an actual drift. Full: CLAUDE.md Hard-Won "VLC audio drops + seek-kills". Monitor: `~/.local/bin/spela-audio-drop-monitor`.
 - **Seek-kill recovery can land on a partial source.** A backward seek dropped a HotD S03E06 stream (complete 588MB MeGusta), and the re-open played result #4 — a *different*, still-downloading 3.8GB release — via FileStream, so it couldn't resume. Consider: for the VLC path, prefer a COMPLETE non-sparse on-disk copy of the episode over a sparse/partial one regardless of which result id was tapped.
 - **Amp signal-sense keepalive during playback (parked).** Earlier amp-mute hypothesis was DISPROVEN (VLC decoded audio fine through the silence); the during-playback keepalive idea is moot for this bug. Only revisit if a genuine idle-APD case appears.

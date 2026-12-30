@@ -43,7 +43,7 @@ over verbatim to ffmpeg workers and any future torrent backend.
   orphan pre-v3.3.0 webtorrent-cli processes) only; it must not delete
   media, mark files verified, or rewrite playback history. The librqbit
   session is in-process, so its analog is `TorrentEngine::stop(id, delete_files=false)`,
-  which since 2026-09-09 PAUSES the torrent rather than deleting it: the bytes
+  which PAUSES the torrent rather than deleting it: the bytes
   stay on disk for Local Bypass as before, and librqbit's record of which pieces
   are already good stays too, so the next play of that release resumes instead of
   re-reading the whole file. `delete_files = true` is still a real delete, and is
@@ -237,7 +237,7 @@ over verbatim to ffmpeg workers and any future torrent backend.
    perspective. Worst-case detection latency: 10s grace + 3 × 5s polls =
    25s.
 
-   **v3.4.2 pause-gate (May 13, 2026)**: the monitor maintains a sticky
+   **v3.4.2 pause-gate**: the monitor maintains a sticky
    `paused_seen_in_session` local — set to true on first observation of
    `player_state == "PAUSED"`, NEVER cleared until stream replacement.
    When the IDLE-failure threshold fires in a session where pause was
@@ -295,8 +295,7 @@ bridge started with `SPELA_URL=http://127.0.0.1:7890`. The two instances share n
 history and resume positions on the desktop stay there. A play still re-encodes when subtitles
 are burned in, an intro is joined or it starts at a seek; spela picks the H.264 encoder ffmpeg
 lists at start (NVENC, then VideoToolbox, then libx264, logged as `H.264 encoder for
-re-encodes`). Before 2026-11-03 it always asked for NVENC, so on a Mac every such play produced
-no segments and the 1080p sources failed over to 720p.
+re-encodes`). Always asking for NVENC fails on a Mac: no segments, and a failover to 720p.
 `media_dir` must be on a filesystem with sparse files (APFS, ext4): on HFS+ the torrent's
 preallocated file has its full size and full allocation at once, passes the local-file
 completeness check, and VLC is served zeros (seen 2026-11-02). An APFS sparse bundle on an
