@@ -28,6 +28,11 @@ FAULTS = [
     ("rival", S, "        0 => true, // the caller has waited RIVAL_AFTER", "        0 => false,", "a_starved_source"),
     ("on-the-page", S, "    // vlc_stream_title", "", "a_film_from_the_disk_counts"),
     ("index-down", "src/search.rs", "Ok(v) if status.is_success() && v[\"streams\"].is_array() => {", "Ok(v) if status.is_success() => {", "when_the_index_is_down"),
+    ("dead", S, "        && !a_rival_delivers(&state, id, VlcPin::from_query(&pin));", "        && !a_rival_delivers(&state, id, VlcPin::from_query(&pin)) && false;", "a_dead_source_is_passed_by"),
+    ("status-title", S, "        g.as_ref().map(|(_, t, i)| (t.clone(), i.clone()))\n    };\n    match &app_state.current", "        g.as_ref().filter(|(at, _, _)| at.elapsed().as_secs() < 30).map(|(_, t, i)| (t.clone(), i.clone()))\n    };\n    match &app_state.current", "a_film_from_the_disk_counts"),
+    ("restart-wait", "src/torrent_stream.rs", 'if msg.contains("initializing") && tokio::time::Instant::now() < deadline {', 'if false && tokio::time::Instant::now() < deadline {', "a_restart_does_not_end"),
+    ("browser-direct", S, 'matches!(target, "chromecast" | "phone")', 'matches!(target, "chromecast")', "an_episode_plays_in_the_browser"),
+    ("last-minute", S, "if all_there || converted_to_the_end(&hls_dir) {", "if all_there {", "a_drag_forward"),
 ]
 
 chosen = sys.argv[1:]

@@ -4786,13 +4786,16 @@ async fn do_play(
                             );
                                 break;
                             }
-                            if manifest_path.exists()
+                            // Near the end of a film there are fewer pieces than the
+                            // target: once the film is converted to its end, that is
+                            // all there will be.
+                            let all_there = manifest_path.exists()
                                 && target_segment.exists()
                                 && target_low_segment
                                     .as_ref()
                                     .map(|p| p.exists())
-                                    .unwrap_or(true)
-                            {
+                                    .unwrap_or(true);
+                            if all_there || converted_to_the_end(&hls_dir) {
                                 tracing::info!(
                                     "HLS pre-buffer ready: {} segments at {:?} (target was {})",
                                     seg_count,
@@ -15178,9 +15181,10 @@ fn get_current_device(state: &ServerState) -> String {
 /// Chromecast receivers must always load the HLS master playlist.
 ///
 /// Raw `/torrent/...` and `file://` URLs are only valid from the media host's
-/// perspective; they are not a stable delivery surface for the receiver. For
-/// other targets, keep the existing "direct unless processing is needed"
-/// behavior.
+/// perspective; they are not a stable delivery surface for the receiver. The
+/// page in a browser (`phone`) opens `/hls/master.m3u8` and nothing else, so a
+/// direct address left it with a 404. For other targets, keep the existing
+/// "direct unless processing is needed" behavior.
 fn should_use_hls_for_playback(
     target: &str,
     need_audio_tc: bool,
@@ -15189,12 +15193,22 @@ fn should_use_hls_for_playback(
     has_subtitles: bool,
     is_local: bool,
 ) -> bool {
-    target == "chromecast"
+    matches!(target, "chromecast" | "phone")
         || need_audio_tc
         || need_video_tc
         || has_intro
         || has_subtitles
         || is_local
+}
+
+/// Has ffmpeg written the last piece of every variant? It closes a playlist when it ends.
+fn converted_to_the_end(hls_dir: &std::path::Path) -> bool {
+    let playlists = ["playlist.m3u8", "stream_0.m3u8", "stream_1.m3u8"];
+    let mut there = playlists
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(hls_dir.join(p)).ok())
+        .peekable();
+    there.peek().is_some() && there.all(|p| p.contains("#EXT-X-ENDLIST"))
 }
 
 fn default_codec_info() -> transcode::CodecInfo {
@@ -16782,6 +16796,29 @@ mod tests {
             false,
             false,
         ));
+    }
+
+    #[test]
+    fn the_page_in_a_browser_always_gets_the_stream_it_opens() {
+        assert!(should_use_hls_for_playback(
+            "phone", false, false, false, false, false,
+        ));
+    }
+
+    #[test]
+    fn a_conversion_has_ended_when_every_variant_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!converted_to_the_end(dir.path()), "nothing written yet");
+        let open = "#EXTM3U\n#EXTINF:6,\nseg_0_00000.ts\n";
+        let closed = format!("{open}#EXT-X-ENDLIST\n");
+        std::fs::write(dir.path().join("stream_0.m3u8"), &closed).unwrap();
+        std::fs::write(dir.path().join("stream_1.m3u8"), open).unwrap();
+        assert!(
+            !converted_to_the_end(dir.path()),
+            "one is still being written"
+        );
+        std::fs::write(dir.path().join("stream_1.m3u8"), &closed).unwrap();
+        assert!(converted_to_the_end(dir.path()));
     }
 
     #[test]

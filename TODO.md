@@ -30,20 +30,15 @@ the day it went wrong. `bin/put-old-faults-back.py` puts an old fault back and s
 has not been shown to show anything. All requests to the outside go through `src/outside.rs`; only a debug build can be pointed elsewhere.
 
 **Next, in this order:**
-1. **Two faults the new browser plays seem to have found** (`tests/plays/browser.rs`, four of five fail; not yet known whether spela or the test is wrong).
-   (a) A plain H.264 release with no subtitle, played from the swarm in the browser: the job ends without an error, and `/hls/master.m3u8` answers 404
-   (*"media playlist missing"*). The page always opens that address. Look at what the play answers and at the choice between the ways of
-   serving in `do_play` when `target` is not the Chromecast. (b) `/seek-retranscode` to 50 s of an 80 s film never answers: ffmpeg makes fewer than the ten
-   pieces the pre-buffer waits for. So a drag into the last minute of a real film would hang too.
-2. **Lines for the rest in `bin/put-old-faults-back.py`**: the dead source, the restart during a film, the status while a film plays from the disk, the index
+1. **Lines for the rest in `bin/put-old-faults-back.py`**: the dead source, the restart during a film, the status while a film plays from the disk, the index
    being down, the MP4 with its index last, and every browser play.
-3. **The page itself, in a real browser without a window** (Chrome with `--headless=new`, driven from node, skipped where missing): search, click, Cancel,
+2. **The page itself, in a real browser without a window** (Chrome with `--headless=new`, driven from node, skipped where missing): search, click, Cancel,
    Stop, two quick clicks, and which `vlc://` address it opens. `player.rs` is a copy of `openInVlc` and can drift from it.
-4. **A real VLC through the real launcher and bridge**, in the maintainer's dotfiles (`tests/`), against this same world: never with sound or a window
+3. **A real VLC through the real launcher and bridge**, in the maintainer's dotfiles (`tests/`), against this same world: never with sound or a window
    (`-I dummy --vout dummy --no-audio`), and never while the owner has a film open, since the bridge, the music pause and the status pill follow VLC.
-5. **More plays from the history** (`git log -i --grep=fix`): a library film, *Continue* and *New episodes* on the start page, a marked release (cam, dub, another
+4. **More plays from the history** (`git log -i --grep=fix`): a library film, *Continue* and *New episodes* on the start page, a marked release (cam, dub, another
    year) that must not play by itself, Dolby Vision profile 5, Cancel while waiting, the disk filling up, HEVC in the browser, the Chromecast's own answers.
-6. **Run it all before a deploy**: `bin/deploy-server.sh` asks for no test today. One command for `cargo test`, `tests/spa_pure.mjs` and
+5. **Run it all before a deploy**: `bin/deploy-server.sh` asks for no test today. One command for `cargo test`, `tests/spa_pure.mjs` and
    `tests/hammerspoon_handoff.lua`, remembered per commit so that a second deploy of the same commit does not wait.
 
 ### Faster starts: what comes next

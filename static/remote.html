@@ -3855,7 +3855,7 @@ async function doPhoneDirect(opts,cardForSources,label,tried){
   S.now.walk = jobWalk(opts.result_id, tried,
     (cand, t) => doPhoneDirect(withResult(opts, cand), cardForSources, label, t));
   let r;
-  try{ r=await requestPlay({...opts,target:"vlc"}); }
+  try{ r=await requestPlay({...opts,target:"phone"}); }
   catch{ showPlayError(label||opts.title,opts.poster_url,"spela unreachable",()=>doPhoneDirect(opts,cardForSources,label)); return; }
   if(r&&r.cancelled) return;
   endWarming();
