@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploy reviewed local commits without publishing them to a Git hosting service.
 # Usage: bin/deploy-server.sh SSH_HOST [--restart]
-# The remote checkout must be clean and an ancestor of local HEAD.
+# The remote checkout must be clean and an ancestor of local HEAD. Runs every test first
+# (bin/test-all.sh), once per state of the code.
 #
 # The web remote is served from the server's checkout, so it goes live the moment the
 # checkout moves, while the running binary stays the old one until a restart. A deploy
@@ -15,6 +16,8 @@ mode=${2:---stage}
 [[ "$mode" == --stage || "$mode" == --restart ]]
 cd "$(dirname "$0")/.."
 test -z "$(git status --porcelain)" || { echo 'Commit reviewed changes before deploying.' >&2; exit 1; }
+# What is deployed has passed every test. In an emergency: SPELA_UNTESTED=1.
+[[ -n "${SPELA_UNTESTED:-}" ]] || bin/test-all.sh
 base=$(ssh "$host" 'cd ~/Projects/spela && test -z "$(git status --porcelain)" && git rev-parse HEAD')
 git merge-base --is-ancestor "$base" HEAD
 # "-" means the server already has every commit (an earlier staged deploy): git
