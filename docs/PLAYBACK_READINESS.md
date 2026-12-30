@@ -72,6 +72,10 @@ own bytes, also while it runs as the second. A silent pick is not declared dead 
 equal is running. It holds the page's request for up to 15 s, which hid an equal whose whole opening had been here for
 20 s. It is remembered by release: kept by place in the list, the first film whose top result raced ended every later race.
 
+**The subtitle.** VLC shows nothing until its extra subtitle file (`--input-slave`, `/vlc/{id}/sub.srt`) is answered. So a whole file with
+an English track of its own gets none: VLC shows that track itself, and taking it out means reading the whole file, five minutes for
+24 GB. Any other subtitle is waited for at most 8 s (`VLC_SUB_WAIT`); one that comes later is there for the next play. One is fetched at a time.
+
 ## Complete files and stable identity
 
 Direct static serving requires full allocated-byte coverage (`allocation_covers_file`);
@@ -169,5 +173,5 @@ On the Mac, the VLC bridge publishes play/pause state every second and wakes the
 existing `monitor-brightness` launchd job when playback starts, pauses, resumes or ends. Pause returns to the
 sun-driven baseline; resume restores viewing brightness; the five-minute daylight timer remains a fallback. Waking uses kickstart
 without `-k`, preserving the single DDC writer, goodnight exclusion and hardware
-verification. The viewing level remains 90, not 100. Implementation and machine
+verification. Implementation and machine
 policy live in the user-local bridge/controller and dotfiles monitor-brightness doc.
