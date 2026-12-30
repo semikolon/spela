@@ -98,6 +98,8 @@ pub struct ServerState {
     pub vlc_raced: Mutex<HashSet<usize>>,
     /// The release running beside a slow pick, by the pick's magnet.
     pub vlc_rivals: Mutex<HashMap<String, Rival>>,
+    /// Titles whose likely plays were looked up ahead of a search, and when (`prepare_play`).
+    pub prepared: Mutex<HashMap<String, Instant>>,
     /// In-flight torrent starts, keyed by magnet. See `begin_or_poll_start`.
     pub starts: Mutex<HashMap<String, StartRecord>>,
     /// 2026-09-05: episode keys with no English subtitle anywhere, and when that was
@@ -686,6 +688,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         vlc_intents: Mutex::new(HashMap::new()),
         vlc_raced: Mutex::new(HashSet::new()),
         vlc_rivals: Mutex::new(HashMap::new()),
+        prepared: Mutex::new(HashMap::new()),
         starts: Mutex::new(HashMap::new()),
         sub_warmed: Mutex::new(HashSet::new()),
         sub_missing: Mutex::new(HashMap::new()),
@@ -2704,16 +2707,7 @@ async fn handle_search(
             // Releases whose served bytes once read as Dolby Vision profile 5 are
             // marked before the ranking below: the name cannot tell profile 5 from 8
             // (2026-11-09, `record_dolby_vision_p5`), and the ranker ORs the mark in.
-            {
-                let known = AppState::load(&state.state_dir).dolby_vision_p5_infohashes;
-                if !known.is_empty() {
-                    for r in result.results.iter_mut() {
-                        if known.contains(&r.info_hash.to_ascii_lowercase()) {
-                            r.dolby_vision_p5 = true;
-                        }
-                    }
-                }
-            }
+            mark_known_dolby_vision_p5(&state, &mut result.results);
             // A non-Auto preference re-ranks whatever the target is: a Chromecast on
             // a hotspot costs exactly as much per gigabyte as a phone does.
             if pref != crate::search::QualityPref::Auto
@@ -2818,6 +2812,97 @@ async fn handle_search(
             Json(json!({"error": e.to_string()}))
         }
     }
+}
+
+fn mark_known_dolby_vision_p5(state: &SharedState, results: &mut [crate::search::TorrentResult]) {
+    let known = AppState::load(&state.state_dir).dolby_vision_p5_infohashes;
+    for r in results {
+        if known.contains(&r.info_hash.to_ascii_lowercase()) {
+            r.dolby_vision_p5 = true;
+        }
+    }
+}
+
+/// How long a prepared title counts as prepared. The engine keeps a description and its peers
+/// for 30 minutes, so asking again after 25 leaves no gap.
+const PREPARED_FOR: std::time::Duration = std::time::Duration::from_secs(25 * 60);
+
+/// Do for a title what showing its list does (`look_up_likely_plays`), before anyone searches:
+/// ▶ on the start page searches and plays in one go, with no list to read meanwhile.
+/// Descriptions and peer addresses only; no video before a deliberate play, and the stored
+/// search is not touched, so result numbers keep their meaning.
+fn prepare_play(state: &SharedState, query: String, is_tv: bool) {
+    {
+        let mut prepared = lock_recover(&state.prepared);
+        prepared.retain(|_, at| at.elapsed() < PREPARED_FOR);
+        if prepared.contains_key(&query) {
+            return;
+        }
+        prepared.insert(query.clone(), Instant::now());
+    }
+    let state = state.clone();
+    // Ends by itself: one search and the look-ups, each bounded inside.
+    tokio::spawn(async move {
+        let kind = if is_tv {
+            crate::search::MediaKind::Tv
+        } else {
+            crate::search::MediaKind::Movie
+        };
+        let mut result = match state.search_engine.search(&query, kind, None, None).await {
+            Ok(r) if !r.results.is_empty() => r,
+            _ => {
+                lock_recover(&state.prepared).remove(&query);
+                return;
+            }
+        };
+        mark_known_dolby_vision_p5(&state, &mut result.results);
+        let show = result.show.as_ref();
+        let language = show.and_then(|s| s.original_language.clone());
+        let runtime_min = show.and_then(|s| s.runtime_min);
+        // Ranked for VLC, the page's default target on a computer.
+        crate::search::rank_results_mut_opts(
+            &mut result.results,
+            crate::search::RankOpts {
+                transcoding: false,
+                original_language: language.as_deref(),
+                pref: crate::search::QualityPref::Auto,
+                runtime_min,
+            },
+        );
+        look_up_likely_plays(&state, &result.results);
+        tracing::info!("prepared ahead of a play: {query}");
+    });
+}
+
+/// What ▶ on the first Continue row and on the first New Episodes row would search for, in the
+/// page's own words: (query, whether it is a series).
+fn first_on_home(cont: &[Value], new_episodes: &[Value]) -> Vec<(String, bool)> {
+    let marked = |name: Option<&str>, season: &Value, episode: &Value| {
+        let name = name.filter(|n| !n.is_empty())?;
+        Some(match (season.as_u64(), episode.as_u64()) {
+            (Some(s), Some(e)) => (
+                format!("{name} {}", crate::following::fmt_se(s as u32, e as u32)),
+                true,
+            ),
+            _ => (name.to_string(), false),
+        })
+    };
+    let first = cont.first().and_then(|r| {
+        let name = r["show"].as_str().or(r["title"].as_str());
+        marked(name, &r["season"], &r["episode"])
+    });
+    let next = new_episodes.first().and_then(|r| {
+        let name = r["title"].as_str();
+        marked(
+            name,
+            &r["next_unwatched_season"],
+            &r["next_unwatched_episode"],
+        )
+    });
+    first
+        .into_iter()
+        .chain(next.filter(|(_, tv)| *tv))
+        .collect()
 }
 
 /// The results worth looking up when a list is shown: the one the play button takes, the one
@@ -7010,6 +7095,7 @@ async fn handle_up_next(
                         .episode_air(*id, imdb.as_deref(), name, ns, ne)
                         .await;
                     let marker = crate::following::fmt_se(ns, ne);
+                    prepare_play(&state, format!("{name} {marker}"), true);
                     next = json!({"title":name, "query":format!("{name} {marker}"),
                         "episode_label":marker, "name":episode_name, "poster_url":st.poster_url});
                 }
@@ -7459,6 +7545,10 @@ async fn handle_home(State(state): State<SharedState>) -> Json<Value> {
             "pct": pct,
             "poster_url": e.poster_url,
         }));
+    }
+
+    for (query, is_tv) in first_on_home(&cont, &new_eps) {
+        prepare_play(&state, query, is_tv);
     }
 
     // Recommended — harness picks minus already-seen and minus anything already
@@ -15297,6 +15387,33 @@ mod tests {
 
     fn dead_source() -> Value {
         source_error("Torrent has no active seeds (0% after 12s)".into()).0
+    }
+
+    #[test]
+    fn the_start_page_prepares_what_its_first_play_buttons_search_for() {
+        let cont = [
+            json!({"show": "Some Show", "title": "Some Show S01E07", "season": 1, "episode": 7}),
+            json!({"show": null, "title": "Other Film", "season": null, "episode": null}),
+        ];
+        let new =
+            [json!({"title": "New Show", "next_unwatched_season": 2, "next_unwatched_episode": 1})];
+        let want = |v: &[(&str, bool)]| {
+            v.iter()
+                .map(|(q, t)| (q.to_string(), *t))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first_on_home(&cont, &new),
+            want(&[("Some Show S01E07", true), ("New Show S02E01", true)])
+        );
+        assert_eq!(
+            first_on_home(&cont[1..], &[]),
+            want(&[("Other Film", false)])
+        );
+        assert_eq!(
+            first_on_home(&[], &[json!({"title": "Nothing named"})]),
+            want(&[])
+        );
     }
 
     #[test]

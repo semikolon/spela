@@ -44,7 +44,7 @@ listenfd = "1"
 # the same file already uses, and selects `biased` so checks in hand finish first.
 # Branch: semikolon/rqbit streaming-urgent-pieces (on top of windows-sparse-files and
 # fix-incoming-listener-starvation): other peers help with a late piece a reader waits for.
-librqbit = { git = "https://github.com/semikolon/rqbit", rev = "2bf135b0e1873019998fa74fa8bba428ad1d1820", default-features = false, features = ["rust-tls"] }
+librqbit = { git = "https://github.com/semikolon/rqbit", rev = "c4d212118c457dd587099cb2d239c944be66a577", default-features = false, features = ["rust-tls"] }
 
 # Apr 30, 2026: rustls 0.23+ requires an explicit `CryptoProvider::install_default()`
 # call before any TLS use when multiple provider crates can coexist transitively.
