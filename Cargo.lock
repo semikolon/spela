@@ -1402,7 +1402,7 @@ dependencies = [
 [[package]]
 name = "librqbit"
 version = "8.1.1"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1457,7 +1457,7 @@ dependencies = [
 [[package]]
 name = "librqbit-bencode"
 version = "3.1.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1470,7 +1470,7 @@ dependencies = [
 [[package]]
 name = "librqbit-buffers"
 version = "4.2.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "bytes",
  "librqbit-clone-to-owned",
@@ -1480,7 +1480,7 @@ dependencies = [
 [[package]]
 name = "librqbit-clone-to-owned"
 version = "3.0.1"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "bytes",
 ]
@@ -1488,7 +1488,7 @@ dependencies = [
 [[package]]
 name = "librqbit-core"
 version = "5.0.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "assert_cfg",
@@ -1512,7 +1512,7 @@ dependencies = [
 [[package]]
 name = "librqbit-dht"
 version = "5.3.1"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "backoff",
@@ -1540,7 +1540,7 @@ dependencies = [
 [[package]]
 name = "librqbit-peer-protocol"
 version = "4.3.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "bincode 1.3.3",
@@ -1558,7 +1558,7 @@ dependencies = [
 [[package]]
 name = "librqbit-sha1-wrapper"
 version = "4.1.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "assert_cfg",
  "aws-lc-rs",
@@ -1567,7 +1567,7 @@ dependencies = [
 [[package]]
 name = "librqbit-tracker-comms"
 version = "3.0.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1590,7 +1590,7 @@ dependencies = [
 [[package]]
 name = "librqbit-upnp"
 version = "1.0.0"
-source = "git+https://github.com/semikolon/rqbit?rev=c4d212118c457dd587099cb2d239c944be66a577#c4d212118c457dd587099cb2d239c944be66a577"
+source = "git+https://github.com/semikolon/rqbit?rev=40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa#40a8bb70e5e9250af675f2a3efd7edfb6d95aeaa"
 dependencies = [
  "anyhow",
  "bstr",
