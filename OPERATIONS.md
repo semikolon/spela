@@ -163,14 +163,11 @@ over verbatim to ffmpeg workers and any future torrent backend.
 5. Startup reconciliation:
    On `spela server` startup, kill stale ffmpeg workers from previous sessions
    if they are not owned by the current state. This protects against
-   abandoned SSH sessions and previous crashes. librqbit's session does not persist torrents across
-   spela restarts, so there is no librqbit-side stale-state class to
-   reconcile.
+   abandoned SSH sessions and previous crashes.
 
-   **SUPERSEDED 2026-09-09: torrents ARE persisted now**, along with the record
-   of which pieces are already good, so a stale-state class exists and is
-   reconciled at boot by `TorrentEngine::settle_restored_torrents`. It does two
-   things. It PAUSES everything, because nothing is playing at boot and the
+   Torrents are kept across restarts, along with the record of which pieces are
+   already good, and `TorrentEngine::settle_restored_torrents` settles them at
+   start. It does two things. It PAUSES everything, because nothing is playing at boot and the
    normal end of a live stream is `TimeoutStopSec` then SIGKILL, which gives no
    chance to pause — so a torrent that was downloading when spela was killed
    would otherwise come back downloading, competing for the same disk the pruner
@@ -309,13 +306,19 @@ HFS+ disk works and caps the size.
 
 ## Build Note
 
-spela builds against a **fork of librqbit**, pinned by commit in `Cargo.toml`, for one
-upstream fix: the incoming-connection listener matched only the success shape of a
-finished handshake check, and a failed check is the common case here — a peer asking for
-an infohash spela has already dropped. Each failure stopped the loop draining while new
-connections kept arriving, so accepted sockets accumulated unread until the process ran
-out of descriptors (measured: about 990 a minute, reaching 13,638). Upstream PR:
-ikatson/rqbit#663. Move back to the crates.io release once it merges.
+spela builds against a **fork of librqbit** (branch `streaming-available`), pinned by commit in `Cargo.toml`. What it adds:
+
+- **The incoming-connection listener keeps up.** It matched only the success shape of a
+  finished handshake check, and a failed check is the common case here: a peer asking for
+  an infohash spela has already dropped. Each failure stopped the loop draining while new
+  connections kept arriving, so accepted sockets accumulated unread until the process ran
+  out of descriptors (measured: about 990 a minute, reaching 13,638). Upstream PR: ikatson/rqbit#663.
+- **What is here can be asked** (`available_from`), instead of read and waited for.
+- **Other peers help with a late piece** that a reader waits for.
+- **A restart reads one piece per file again**, not every file, when the computer has not been
+  down in between (`fastresume_same_boot`).
+
+So the crates.io release can take its place only when it has all four.
 
 ## Systemd Drop-In
 

@@ -209,12 +209,11 @@ function, so a rule that looks at the other candidate cannot be written.
 
 **Seeds prefer; they do not exclude.** A viability bar used to demote thin swarms
 outright, which is a prediction about delivery in a system that measures delivery: a
-slow pick is raced against one alternative, a stall gate condemns a source sending
+slow pick gets up to two equals started beside it, a stall gate condemns a source sending
 nothing, and the fallback walks down the ranked list out loud — all of which observe what
-actually arrives instead of guessing from a tracker's count. The race is deliberately
-narrow, and it will only switch to a same-or-better release after several seconds of a
-source delivering nothing at all, so it cannot quietly trade your picture quality for a
-faster start.
+actually arrives instead of guessing from a tracker's count. An equal has the same
+resolution and about the same size, and the play moves to it only when it can be opened
+first, so a faster start never quietly costs picture quality.
 **Being one episode inside a season pack costs nothing** either: the tracker names the
 episode file, spela fetches only that one, and a pack is not a larger download. That is
 the same naming the first tier depends on — where it is missing, there is no single file
@@ -312,8 +311,7 @@ port = 7890
 "Living Room TV" = "192.168.1.50"
 ```
 
-The server rewrites this file itself to record things it learns at runtime, so treat the
-live copy as authoritative rather than restoring an old one over it.
+Only `spela setup` writes this file; everything else in it is yours to edit.
 
 ## Worker safety
 
@@ -361,8 +359,12 @@ The CLI and the remote are both clients of the same HTTP API. Grouped, not exhau
 ## Tests
 
 ```bash
-cargo test
+bin/test-all.sh
 ```
+
+It runs the unit tests and whole plays: the real server, a swarm on this machine, a player that
+asks for what the page and VLC ask for, and the page itself in a browser without a window
+(`tests/plays/`). A deploy with `bin/deploy-server.sh` runs it first.
 
 ## License
 
