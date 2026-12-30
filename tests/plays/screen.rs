@@ -15,7 +15,7 @@ use crate::{uhd, E1};
 
 struct Screen {
     node: Child,
-    to: ChildStdin,
+    to: Option<ChildStdin>,
     from: BufReader<ChildStdout>,
     _profile: tempfile::TempDir,
 }
@@ -70,7 +70,7 @@ impl Screen {
             .spawn()
             .unwrap();
         let mut s = Screen {
-            to: node.stdin.take().unwrap(),
+            to: node.stdin.take(),
             from: BufReader::new(node.stdout.take().unwrap()),
             node,
             _profile: profile,
@@ -89,7 +89,7 @@ impl Screen {
     }
 
     fn js(&mut self, js: &str) -> Value {
-        writeln!(self.to, "{}", json!({ "js": js })).unwrap();
+        writeln!(self.to.as_mut().unwrap(), "{}", json!({ "js": js })).unwrap();
         let r = self.line();
         assert!(r["threw"].is_null(), "{js}: {}", r["threw"]);
         assert_eq!(r["faults"], json!([]), "the page itself failed");
@@ -123,7 +123,7 @@ impl Screen {
 
     fn type_in(&mut self, what: &str) {
         self.js("(()=>{ window.__before=document.querySelector('#searchOut').innerHTML; const q=document.querySelector('#q'); q.focus(); q.select(); })()");
-        writeln!(self.to, "{}", json!({"type": what, "js": "true"})).unwrap();
+        writeln!(self.to.as_mut().unwrap(), "{}", json!({"type": what, "js": "true"})).unwrap();
         self.line();
         self.until(
             "document.querySelector('#searchOut').innerHTML!==window.__before
@@ -155,9 +155,19 @@ impl Screen {
 }
 
 impl Drop for Screen {
+    /// The end of its input is what tells node to close the browser. Killed outright it could not, and
+    /// 49 browsers with 6 GB of memory were left running after a morning of these tests.
     fn drop(&mut self) {
-        let _ = self.node.kill();
-        let _ = self.node.wait();
+        self.to = None;
+        let began = Instant::now();
+        while matches!(self.node.try_wait(), Ok(None)) {
+            if began.elapsed() > Duration::from_secs(10) {
+                let _ = self.node.kill();
+                let _ = self.node.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -184,6 +194,22 @@ fn dead(name: &str, seeds: u32) -> Release {
         seeds,
         Swarm::Nobody,
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_is_gone_when_the_test_is() {
+    let mut w = World::new().await;
+    w.start().await;
+    let Some(s) = Screen::at(&w) else { return };
+    let profile = s._profile.path().to_string_lossy().into_owned();
+    let with_it = || {
+        let all = Command::new("ps").args(["-axww", "-o", "command="]).output();
+        let all = String::from_utf8_lossy(&all.unwrap().stdout).into_owned();
+        all.lines().filter(|l| l.contains(&profile)).count()
+    };
+    assert!(with_it() > 1, "node and its browser");
+    drop(s);
+    assert_eq!(with_it(), 0, "nothing of it is left");
 }
 
 #[tokio::test(flavor = "multi_thread")]

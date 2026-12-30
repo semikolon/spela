@@ -18,6 +18,8 @@ const child = spawn(browser, [
 ], { stdio: ["ignore", "ignore", "pipe"] });
 const end = (why) => { if (why) console.error(why); child.kill("SIGKILL"); process.exit(why ? 1 : 0); };
 child.on("exit", () => process.exit(1));
+// Whoever started this is gone, however it went: so is the browser. The end of the input says so too (below).
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => end());
 
 const socket = await new Promise((found) => {
   createInterface({ input: child.stderr }).on("line", (l) => {
