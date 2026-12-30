@@ -54,8 +54,8 @@ deliberate play choice.
 
 **A slow first piece.** A pick with nothing of its opening after 2 s gets an equal started beside it
 (`rival_for`): the same resolution, 0.7 to 1.5 times its bytes, ranked below it, the best seeded. The
-wait moves to whichever has its opening first and the other is stopped. It compares what has
-arrived, and only between equals, since the older race once traded a good picture for a starved one
+wait moves to whichever can be opened first, by the rules above, and the other is stopped. Being
+ahead is not enough. It compares what has arrived, and only between equals, since the older race once traded a good picture for a starved one
 (2026-09-06). Each source is measured on its own bytes, also while it runs as the second.
 
 ## Complete files and stable identity

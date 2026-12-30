@@ -2243,8 +2243,6 @@ async fn maybe_race_sources_for_vlc(state: &SharedState, rid: usize) -> Option<u
 const RIVAL_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// A rival nobody has asked about for this long is stopped: the wait it served is over.
 const RIVAL_UNATTENDED: std::time::Duration = std::time::Duration::from_secs(10);
-/// What a rival must have in a row from its start before the wait moves to it.
-const RIVAL_OPENING: u64 = 8 * 1024 * 1024;
 
 /// A second release started beside a slow pick (a hedged request, as in "The Tail at Scale").
 #[derive(Clone)]
@@ -2268,7 +2266,7 @@ fn rival_for(
         .max_by_key(|r| (r.seeds, std::cmp::Reverse(r.id)))
 }
 
-/// The result to move this wait to, once its rival has its opening while the pick has not.
+/// The result to move this wait to, once its rival can be opened while the pick cannot.
 ///
 /// The race above fires only for a pick with no bytes, no peers and no speed: the switch it
 /// made on a seed count, or on whoever moved first, once traded a good picture for a starved
@@ -2326,9 +2324,18 @@ async fn rival_that_opens_first(
     let engine = &state.torrent_engine;
     engine.hold_opening(rtid, rfi as usize);
     let (have, target) = engine.startup_buffer(rtid, rfi as usize).await;
+    let file = engine
+        .file_relative_path(rtid, rfi as usize)
+        .map(|rel| resolve_media_dir(state).join(rel));
+    let bitrate = match &file {
+        Some(f) if have > 0 => media_quality_now(state, f).await.map(|q| q.bitrate_bps),
+        _ => None,
+    };
+    let ends = have > 0 && engine.ends_present(rtid, rfi as usize).await;
     // Its delivery is measured from now on, by the same rules as the pick's, so that a winner
     // has nothing left to prove. Its own bytes only, and none while its files are checked.
-    if let Some(p) = engine.progress(rtid) {
+    let p = engine.progress(rtid)?;
+    let early = {
         let now = Instant::now();
         let checking = p.state == crate::torrent_engine::TorrentState::Initializing;
         let mut progress = lock_recover(&state.vlc_buffer_progress);
@@ -2339,11 +2346,11 @@ async fn rival_that_opens_first(
         if !checking {
             sample.record_arrival(p.bytes_fetched, now);
         }
-    }
-    if have < RIVAL_OPENING.min(target).max(1)
-        || have <= opening.saturating_mul(2)
-        || !engine.ends_present(rtid, rfi as usize).await
-    {
+        !checking && sample.early_opening(have, bitrate.unwrap_or(0), now)
+    };
+    // It wins by being openable, never by being ahead: 8 MB from one slow peer once took the
+    // wait away from a source that had only just been found (2026-12-30).
+    if !vlc_opening_ready(false, ends, target > 0 && have >= target, early) {
         return None;
     }
     tracing::info!(
