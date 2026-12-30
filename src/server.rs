@@ -2443,7 +2443,7 @@ async fn opens(state: &SharedState, release: &Release) -> Option<(u32, u64)> {
     let rfi = rfi.unwrap_or(0);
     let engine = &state.torrent_engine;
     engine.hold_opening(rtid, rfi as usize);
-    let (have, target) = engine.startup_buffer(rtid, rfi as usize).await;
+    let (have, target) = engine.startup_buffer(rtid, rfi as usize);
     let file = engine
         .file_relative_path(rtid, rfi as usize)
         .map(|rel| resolve_media_dir(state).join(rel));
@@ -2451,7 +2451,7 @@ async fn opens(state: &SharedState, release: &Release) -> Option<(u32, u64)> {
         Some(f) if have > 0 => media_quality_now(state, f).await.map(|q| q.bitrate_bps),
         _ => None,
     };
-    let ends = have > 0 && engine.ends_present(rtid, rfi as usize).await;
+    let ends = have > 0 && engine.ends_present(rtid, rfi as usize);
     // Its delivery is measured from now on, by the same rules as the pick's, so that a winner
     // has nothing left to prove. Its own bytes only, and none while its files are checked.
     let p = engine.progress(rtid)?;
@@ -13241,6 +13241,45 @@ async fn handle_vlc_stream(
     }
 }
 
+/// Where a readiness poll spends its time. The page can move only when a poll answers, so one that
+/// takes over a second says which step took it.
+struct PollSteps {
+    id: usize,
+    started: Instant,
+    last: Instant,
+    slow: Vec<String>,
+}
+
+impl PollSteps {
+    fn new(id: usize) -> Self {
+        let now = Instant::now();
+        Self {
+            id,
+            started: now,
+            last: now,
+            slow: Vec::new(),
+        }
+    }
+
+    fn done(&mut self, step: &str) {
+        let took = self.last.elapsed().as_secs_f64();
+        if took >= 0.2 {
+            self.slow.push(format!("{step} {took:.1} s"));
+        }
+        self.last = Instant::now();
+    }
+}
+
+impl Drop for PollSteps {
+    fn drop(&mut self) {
+        let took = self.started.elapsed().as_secs_f64();
+        if took >= 1.0 {
+            let steps = self.slow.join(", ");
+            tracing::info!("vlc: a poll for #{} took {took:.1} s: {steps}", self.id);
+        }
+    }
+}
+
 /// `GET /vlc/{id}/open.m3u` — a tiny playlist file (Content-Disposition
 /// attachment) pointing at `/vlc/{id}/stream`. The browser downloads it and the
 /// OS hands it to VLC → VLC plays the raw source. Emitted for ANY valid result
@@ -13260,6 +13299,7 @@ async fn handle_vlc_ready(
     axum::extract::Path(id): axum::extract::Path<usize>,
     axum::extract::Query(pin): axum::extract::Query<VlcPinQuery>,
 ) -> Json<Value> {
+    let mut steps = PollSteps::new(id);
     // Take the copy FIRST, before anything resolves an id. The readiness poll is
     // the first thing every VLC play does, so `last_search` still holds the
     // release here; from the next call on, every lookup below reads the pinned
@@ -13284,6 +13324,7 @@ async fn handle_vlc_ready(
         ))
         .find(|(path, _)| is_physically_full(path, 0));
     let probed = cached_media_quality(&state, id, VlcPin::from_query(&pin));
+    steps.done("looking on disk");
     if let Some((path, _)) = &complete {
         // The bytes, before "ready": a complete file on disk is the one case where
         // this poll says yes at once, so the probe runs inline here (once, cached).
@@ -13314,6 +13355,7 @@ async fn handle_vlc_ready(
     // about which torrent is behind this result. They are separate code paths, and
     // when they diverge the failure surfaces as VLC's own "unable to open the MRL".
     let adopted = adopt_owning_torrent(&state, id, VlcPin::from_query(&pin)).await;
+    steps.done("finding its torrent");
     let (magnet, file_index) = match &adopted {
         Some((_, idx)) => (String::new(), *idx),
         None => {
@@ -13487,18 +13529,18 @@ async fn handle_vlc_ready(
             || state
                 .torrent_engine
                 .ends_present(tid, file_index.unwrap_or(0) as usize)
-                .await
     } else {
         false
     };
+    steps.done("the file's ends");
     let (opening_bytes, opening_target) = if finished {
         (1, 1)
     } else {
         state
             .torrent_engine
             .startup_buffer(tid, file_index.unwrap_or(0) as usize)
-            .await
     };
+    steps.done("reading the opening");
     let opening_ok = opening_target > 0 && opening_bytes >= opening_target;
     // Asked of the torrent's own file. The lookup by release name above passes a partial file
     // only from 100 MB on, so until 2026-12-30 the bitrate was unknown for the whole opening
@@ -13511,6 +13553,7 @@ async fn handle_vlc_ready(
         (Some(p), None) if bytes > 0 => media_quality_now(&state, p).await,
         (_, known) => known,
     };
+    steps.done("the bitrate");
     let bitrate = probed.as_ref().map(|q| q.bitrate_bps).unwrap_or(0);
     let (stalled, early) = {
         let now = Instant::now();
@@ -13574,7 +13617,9 @@ async fn handle_vlc_ready(
         drop_rival(&state, id, VlcPin::from_query(&pin));
     } else if !initializing {
         let (pin, waited) = (VlcPin::from_query(&pin), first.elapsed());
-        if let Some(winner) = rival_that_opens_first(&state, id, pin, opening_bytes, waited).await {
+        let winner = rival_that_opens_first(&state, id, pin, opening_bytes, waited).await;
+        steps.done("the sources beside it");
+        if let Some(winner) = winner {
             return better_source(winner);
         }
     }

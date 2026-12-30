@@ -1035,8 +1035,8 @@ impl TorrentEngine {
     ///
     /// The order is right without it (librqbit takes a file's first piece, its last, then the
     /// rest from the start). What it does is mark those pieces as urgent: our librqbit lets
-    /// other peers help with a piece a reader waits for once it arrives late, and the
-    /// readiness polls wait less than a second at a time. Without help one slow peer held a
+    /// other peers help with a piece a reader waits for, and nothing else waits for the
+    /// opening while VLC is still closed. Without help one slow peer held a
     /// piece of the opening for minutes while the rest of the file streamed past it.
     /// Calling it again while the task runs does nothing, so polls cannot pile tasks up; it
     /// ends when both parts are in, on a read error, or after OPENING_HOLD.
@@ -1083,69 +1083,47 @@ impl TorrentEngine {
         });
     }
 
-    /// Verify the opening cushion through the same piece-aware reader as playback.
-    /// Reads are bounded and cancelled on return; repeated polls never leave detached
-    /// waiters accumulating at a missing piece. Memory usage is one 64 KiB chunk.
-    pub async fn startup_buffer(&self, id: u32, file_idx: usize) -> (u64, u64) {
-        let Some(handle) = self.handle(id) else {
+    /// How much of a file's opening is here in a row from its start, and how much of it VLC is
+    /// given before it opens the file (`OPENING_BYTES`).
+    ///
+    /// Asked of the torrent's piece map, whose pieces count only once their hash is checked, so it
+    /// answers at once. Until 2026-12-30 it read the opening through a FileStream for up to
+    /// 0.75 s, since librqbit had no way to ask: a poll that had to wait for each source in turn
+    /// answered seconds late, and read up to 64 MB from disk every time. The reading also kept
+    /// those pieces first in line; `hold_opening` does that now.
+    pub fn startup_buffer(&self, id: u32, file_idx: usize) -> (u64, u64) {
+        let Some((handle, len)) = self.file_of(id, file_idx) else {
             return (0, 0);
         };
-        let Ok(stream) = handle.stream(file_idx) else {
-            return (0, 0);
-        };
-        let target = stream.len().min(OPENING_BYTES);
-        let present = read_available_prefix(stream, target, Duration::from_millis(750)).await;
-        (present, target)
+        let target = len.min(OPENING_BYTES);
+        let here = handle.available_from(file_idx, 0).unwrap_or(0);
+        (here.min(target), target)
     }
 
-    /// True only if BOTH the file's head (container header / track info) AND its
-    /// tail (the MKV Cues / MP4 moov seek-index) are actually downloaded — the two
-    /// regions a player probes before playback. A `FileStream` read blocks until
-    /// the covering pieces arrive, so a short-timeout read that COMPLETES proves
-    /// presence; one that times out means "not yet" (and the read keeps those
-    /// pieces prioritized). Gates `/vlc/ready` so VLC never opens onto a
-    /// still-downloading tail and hangs probing hundreds of MB deep.
-    pub async fn ends_present(&self, id: u32, file_idx: usize) -> bool {
-        use tokio::io::{AsyncReadExt, AsyncSeekExt};
-        const PROBE: usize = 64 * 1024;
-        const T: std::time::Duration = std::time::Duration::from_millis(400);
-        let Some(handle) = self.handle(id) else {
+    /// True only if BOTH the file's head (container header, track info) AND its tail (the MKV
+    /// Cues or MP4 moov seek index) are here: the two regions a player reads before playback.
+    /// Gates `/vlc/ready`, so VLC never opens onto a tail still downloading and hangs probing
+    /// hundreds of MB deep (Silo S03E04, 2026-08-03).
+    pub fn ends_present(&self, id: u32, file_idx: usize) -> bool {
+        const PROBE: u64 = 64 * 1024;
+        let Some((handle, len)) = self.file_of(id, file_idx) else {
             return false;
         };
-        // Tail first — the region VLC actually blocks on.
-        let tail_ok = if let Ok(mut s) = handle.clone().stream(file_idx) {
-            let len = s.len();
-            if len <= PROBE as u64 {
-                true
-            } else if tokio::time::timeout(T, s.seek(std::io::SeekFrom::Start(len - PROBE as u64)))
-                .await
-                .map(|r| r.is_ok())
-                .unwrap_or(false)
-            {
-                let mut buf = vec![0u8; PROBE];
-                tokio::time::timeout(T, s.read_exact(&mut buf))
-                    .await
-                    .map(|r| r.is_ok())
-                    .unwrap_or(false)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !tail_ok {
-            return false;
-        }
-        // Head — container header, served first for playback.
-        if let Ok(mut s) = handle.stream(file_idx) {
-            let mut buf = vec![0u8; PROBE.min(s.len() as usize)];
-            tokio::time::timeout(T, s.read_exact(&mut buf))
-                .await
-                .map(|r| r.is_ok())
-                .unwrap_or(false)
-        } else {
-            false
-        }
+        let probe = PROBE.min(len);
+        [0, len - probe].iter().all(|from| {
+            handle
+                .available_from(file_idx, *from)
+                .is_ok_and(|here| here >= probe)
+        })
+    }
+
+    /// A running torrent and the length of one of its files.
+    fn file_of(&self, id: u32, file_idx: usize) -> Option<(Arc<ManagedTorrent>, u64)> {
+        let handle = self.handle(id)?;
+        let len = handle
+            .with_metadata(|m| m.file_infos.get(file_idx).map(|f| f.len))
+            .ok()??;
+        Some((handle, len))
     }
 }
 
@@ -1780,8 +1758,8 @@ mod opening_tests {
                 e.openers.lock().unwrap().len() <= 2,
                 "waiting readers pile up"
             );
-            let ends = e.ends_present(id, file).await;
-            let (have, want) = e.startup_buffer(id, file).await;
+            let ends = e.ends_present(id, file);
+            let (have, want) = e.startup_buffer(id, file);
             if ends && want > 0 && have >= want {
                 return started.elapsed();
             }
@@ -1925,8 +1903,8 @@ mod opening_tests {
                 // A poll that arrives late finds nothing and starts nothing.
                 e.hold_opening(id, 0);
                 assert!(e.openers.lock().unwrap().is_empty());
-                assert_eq!(e.startup_buffer(id, 0).await, (0, 0));
-                assert!(!e.ends_present(id, 0).await);
+                assert_eq!(e.startup_buffer(id, 0), (0, 0));
+                assert!(!e.ends_present(id, 0));
             }
         }
         e.hold_opening(0, 0); // the Local Bypass sentinel
@@ -1945,7 +1923,7 @@ mod opening_tests {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         e.stop(id, false).await.unwrap();
         // The poll that was under way when the stop came.
-        e.startup_buffer(id, 0).await;
+        e.startup_buffer(id, 0);
         let handle = e.handle(id).unwrap();
         e.session.unpause(&handle).await.unwrap();
         poll_until_ready(&e, id, 0).await;
@@ -1966,7 +1944,7 @@ mod opening_tests {
             // The torrent lists the files in the order the folder gave them, not by name.
             let name = e.file_list(id).unwrap()[file].1.clone();
             let original: usize = name.trim_end_matches(".mkv").parse().unwrap();
-            assert_eq!(e.startup_buffer(id, file).await.1, sizes[original] as u64);
+            assert_eq!(e.startup_buffer(id, file).1, sizes[original] as u64);
             assert!(
                 read_whole(&e, id, file).await == contents[original],
                 "{name} differs"
