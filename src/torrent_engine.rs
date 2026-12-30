@@ -107,6 +107,8 @@ pub struct TorrentEngine {
     openers: Mutex<HashMap<(u32, usize), tokio::task::AbortHandle>>,
     /// Releases looked up ahead of a play (`look_up`), by infohash.
     lookups: Mutex<HashMap<String, LookUp>>,
+    /// librqbit's ids of the torrents a play has asked for since spela started and not stopped.
+    wanted: Wanted,
     /// Where librqbit writes files. Held because `ManagedTorrentShared::options` is
     /// private in 8.1.x, so a torrent cannot be asked where its own files live —
     /// `file_relative_path` returns a RELATIVE path for exactly this reason.
@@ -171,6 +173,94 @@ pub enum TorrentState {
 /// bytes. Hence bits over eight.
 pub(crate) const MAX_UPLOAD_BYTES_PER_SEC: u32 = 100_000_000 / 8;
 
+/// This boot of the machine, where the system names it (Linux does).
+fn this_boot() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
+/// Were the files checked in full since the machine came up? What spela has written since is then
+/// all there, however spela ended. False when not known.
+fn checked_this_boot(boot: Option<&str>, state_dir: &Path) -> bool {
+    boot.is_some()
+        && std::fs::read_to_string(state_dir.join("checked_boot"))
+            .ok()
+            .as_deref()
+            == boot
+}
+
+/// The list as kept from an earlier start when there is one, else the address itself. A copy more
+/// than a day old is fetched anew for the next start.
+fn kept_blocklist(url: String, state_dir: &Path) -> String {
+    if !url.starts_with("http") {
+        return url;
+    }
+    let kept = state_dir.join("blocklist");
+    let age = std::fs::metadata(&kept)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|t| t.elapsed().unwrap_or_default());
+    if age.is_none_or(|a| a > Duration::from_secs(24 * 3600)) {
+        let (url, kept) = (url.clone(), kept.clone());
+        // Ends by itself: one download, given up after two minutes.
+        tokio::spawn(async move {
+            if let Err(e) = keep_blocklist(&url, &kept).await {
+                tracing::warn!("could not renew the kept blocklist: {:#}", e);
+            }
+        });
+    }
+    match reqwest::Url::from_file_path(&kept) {
+        Ok(file) if age.is_some() => file.into(),
+        _ => url,
+    }
+}
+
+async fn keep_blocklist(url: &str, kept: &Path) -> Result<()> {
+    let list = reqwest::Client::new()
+        .get(url)
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    // An error page or a cut answer must not replace a list that works.
+    let before = std::fs::metadata(kept).map(|m| m.len()).unwrap_or(0);
+    anyhow::ensure!(
+        list.len() as u64 > before / 2 && !list.is_empty(),
+        "{} bytes, the kept one has {}",
+        list.len(),
+        before
+    );
+    let new = kept.with_extension("new");
+    std::fs::write(&new, &list)?;
+    std::fs::rename(&new, kept)?;
+    Ok(())
+}
+
+type Wanted = Arc<Mutex<std::collections::HashSet<usize>>>;
+
+/// Waits for the check of a torrent's files, then has it running if a play wants it and paused if
+/// not. False when the check failed.
+async fn settle_after_check(session: Arc<Session>, wanted: Wanted, t: Arc<ManagedTorrent>) -> bool {
+    let checked = t.wait_until_initialized().await.is_ok();
+    let is_wanted = || wanted.lock().unwrap().contains(&t.id());
+    if !is_wanted() && !t.is_paused() && session.pause(&t).await.is_ok() {
+        tracing::info!(
+            "librqbit: paused torrent {} after its check, nothing plays it",
+            t.id()
+        );
+    }
+    // Asked again after the pause: a play notes its wish before it looks at the state, so one that
+    // came in between is seen here.
+    if is_wanted() && t.is_paused() {
+        if let Err(e) = session.unpause(&t).await {
+            tracing::warn!("librqbit: could not resume torrent {}: {:#}", t.id(), e);
+        }
+    }
+    checked
+}
+
 impl TorrentEngine {
     /// Construct an engine with a freshly-created `Session` rooted at `media_dir`.
     /// `stream_port` is baked into the loopback URLs returned from `start`.
@@ -220,6 +310,8 @@ impl TorrentEngine {
         // (~686k ranges: iblocklist level1 + bt). Override via SPELA_BLOCKLIST_URL;
         // set it empty to disable. Fetched once at session creation; a fetch
         // failure is non-fatal (librqbit logs + continues with no filter).
+        // A copy of the list is kept, so a restart does not wait for the network, which is what
+        // stands between a viewer in the middle of a film and the picture (2026-12-30).
         let blocklist_url = match std::env::var("SPELA_BLOCKLIST_URL") {
             Ok(s) if s.trim().is_empty() => None,
             Ok(s) => Some(s),
@@ -228,6 +320,9 @@ impl TorrentEngine {
                     .to_string(),
             ),
         };
+        let boot = this_boot();
+        let checked = checked_this_boot(boot.as_deref(), state_dir);
+        let blocklist_url = blocklist_url.map(|url| kept_blocklist(url, state_dir));
         let opts = SessionOptions {
             peer_opts: Some(PeerConnectionOptions {
                 connect_timeout: Some(Duration::from_secs(15)),
@@ -300,6 +395,10 @@ impl TorrentEngine {
                 folder: Some(state_dir.join("librqbit")),
             }),
             fastresume: true,
+            // Reading every 50th piece again took up to 24 s after a restart, with seven
+            // torrents on one slow disk, and a film still downloading waits for it. It guards
+            // against what a power cut loses, so it is kept for when the machine was down.
+            fastresume_same_boot: checked,
             ..Default::default()
         };
         let session = Session::new_with_opts(media_dir.to_path_buf(), opts)
@@ -312,9 +411,24 @@ impl TorrentEngine {
             dead_magnets: Mutex::new(HashMap::new()),
             openers: Mutex::new(HashMap::new()),
             lookups: Mutex::new(HashMap::new()),
+            wanted: Default::default(),
             media_dir: media_dir.to_path_buf(),
         });
         engine.settle_restored_torrents().await;
+        // Ends by itself, when the last check does.
+        let settled = tokio::spawn(engine.clone().settle_when_checked());
+        if let Some(boot) = boot.filter(|_| !checked) {
+            // Noted once every restored torrent has been checked, never before: a restart in the
+            // middle of the first check after a power cut must not cut that check short.
+            let note = state_dir.join("checked_boot");
+            tokio::spawn(async move {
+                if matches!(settled.await, Ok(true)) {
+                    if let Err(e) = std::fs::write(&note, boot) {
+                        tracing::warn!("could not note that the files are checked: {}", e);
+                    }
+                }
+            });
+        }
         Ok(engine)
     }
 
@@ -341,6 +455,25 @@ impl TorrentEngine {
             .into_iter()
             .filter_map(|t| Some((t.id?, PathBuf::from(t.output_folder))))
             .collect()
+    }
+
+    /// The rest of the settling: a torrent whose files are being checked refuses to be paused, and
+    /// comes out of the check downloading. (On 2026-12-30 one fetched 90 GB that way during a film.)
+    /// So each is put right when its check is done: running if a play has asked for it meanwhile,
+    /// paused if not. True when all of them came through their check.
+    async fn settle_when_checked(self: Arc<Self>) -> bool {
+        let restored: Vec<_> = self
+            .session
+            .with_torrents(|it| it.map(|(_, t)| t.clone()).collect());
+        let mut checks = tokio::task::JoinSet::new();
+        for t in restored {
+            checks.spawn(settle_after_check(
+                self.session.clone(),
+                self.wanted.clone(),
+                t,
+            ));
+        }
+        checks.join_all().await.into_iter().all(|checked| checked)
     }
 
     /// Put the session in a safe state after a restart.
@@ -593,9 +726,10 @@ impl TorrentEngine {
         let Some(handle) = self.session.get(TorrentIdOrHash::Id(librqbit_id)) else {
             return Ok(());
         };
+        self.wanted.lock().unwrap().insert(librqbit_id);
         // After a restart every known torrent has its files checked first. Nothing can be
         // widened or resumed meanwhile; unpausing one then starts a second check beside the
-        // first and leaves it without peers. The next poll comes here again.
+        // first and leaves it without peers. `settle_when_checked` resumes it afterwards.
         if is_checking_files(&handle) {
             return Ok(());
         }
@@ -673,6 +807,7 @@ impl TorrentEngine {
         // still here with its piece record intact, and this turns a 20-second wait into
         // a map lookup. A dead swarm stops mattering for anything already downloaded.
         if let Some(handle) = self.already_managed(magnet) {
+            self.wanted.lock().unwrap().insert(handle.id());
             // The file wanted may not be the file selected. A season pack added for
             // episode 6 must widen its selection before it will fetch episode 7,
             // otherwise the stream waits on pieces nobody asked for.
@@ -765,6 +900,7 @@ impl TorrentEngine {
             }
         };
 
+        self.wanted.lock().unwrap().insert(torrent_id);
         let id_u32 = shift_librqbit_id(torrent_id)?;
         let file_idx_usize = file_index.unwrap_or(0) as usize;
 
@@ -904,6 +1040,16 @@ impl TorrentEngine {
         }
         match self.session.get(TorrentIdOrHash::Id(librqbit_id)) {
             Some(handle) => {
+                self.wanted.lock().unwrap().remove(&librqbit_id);
+                if is_checking_files(&handle) {
+                    // It refuses a pause until the check is done.
+                    tokio::spawn(settle_after_check(
+                        self.session.clone(),
+                        self.wanted.clone(),
+                        handle,
+                    ));
+                    return Ok(());
+                }
                 if handle.is_paused() {
                     return Ok(());
                 }
@@ -1369,6 +1515,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_boot_the_files_were_checked_in_counts_as_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!checked_this_boot(Some("a"), dir.path()), "never checked");
+        std::fs::write(dir.path().join("checked_boot"), "a").unwrap();
+        assert!(checked_this_boot(Some("a"), dir.path()));
+        assert!(!checked_this_boot(Some("b"), dir.path()), "came up again");
+        assert!(
+            !checked_this_boot(None, dir.path()),
+            "the system does not say"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_kept_blocklist_is_used_and_a_bad_answer_never_replaces_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BROKEN: AtomicBool = AtomicBool::new(false);
+        let app = axum::Router::new().route(
+            "/list",
+            axum::routing::get(|| async {
+                if BROKEN.load(Ordering::Relaxed) {
+                    "cut"
+                } else {
+                    "Bad:10.9.8.4-10.9.8.9\n"
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/list", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("blocklist");
+        assert_eq!(
+            kept_blocklist(url.clone(), dir.path()),
+            url,
+            "nothing kept yet"
+        );
+        for _ in 0..200 {
+            if kept.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let used = kept_blocklist(url.clone(), dir.path());
+        assert!(used.starts_with("file://"), "{used}");
+
+        BROKEN.store(true, Ordering::Relaxed);
+        assert!(keep_blocklist(&url, &kept).await.is_err());
+        assert!(std::fs::read_to_string(&kept).unwrap().contains("Bad:"));
+        // An address of the owner's own that is already a file is left alone.
+        assert_eq!(kept_blocklist("file:///x".into(), dir.path()), "file:///x");
+    }
+
+    #[test]
     fn expired_dead_magnet_can_be_retried_without_deadlocking_other_sources() {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1681,6 +1881,7 @@ mod opening_tests {
             dead_magnets: Mutex::new(HashMap::new()),
             openers: Mutex::new(HashMap::new()),
             lookups: Mutex::new(HashMap::new()),
+            wanted: Default::default(),
             media_dir: dir.to_path_buf(),
         }
     }
@@ -1968,6 +2169,69 @@ mod opening_tests {
         assert!(e.openers.lock().unwrap().contains_key(&(live, 0)));
         poll_until_ready(&e, live, 0).await;
         assert!(read_whole(&e, live, 0).await == a[0], "bytes differ");
+    }
+
+    /// Restored torrents are checked first, and refuse a pause meanwhile. One nobody plays must
+    /// not come out of it downloading; one VLC has asked for must, whatever it was before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn after_the_check_only_what_a_play_asked_for_downloads() {
+        for (was_paused, asked) in [(false, false), (false, true), (true, true), (true, false)] {
+            let (dir, torrent, _) = source(&[160 * MIB], MIB as u32).await;
+            let client = TempDir::new().unwrap();
+            // Most of the file is here, so there is something to check and something to fetch.
+            let had = std::fs::read(dir.path().join("0.mkv")).unwrap();
+            std::fs::write(client.path().join("0.mkv"), &had[..150 * MIB]).unwrap();
+            let e = Arc::new(engine(client.path()).await);
+            let add = |paused, folder: &Path| AddTorrentOptions {
+                paused,
+                overwrite: true,
+                output_folder: Some(folder.to_string_lossy().into()),
+                ..Default::default()
+            };
+            let opts = add(was_paused, client.path());
+            let (dir_2, torrent_2, _) = source(&[120 * MIB], MIB as u32).await;
+            let again = add(false, dir_2.path());
+            let t = e
+                .session
+                .add_torrent(AddTorrent::from_bytes(torrent), Some(opts))
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap();
+            assert!(is_checking_files(&t), "the check was over too soon to test");
+            e.settle_restored_torrents().await;
+            let settled = tokio::spawn(e.clone().settle_when_checked());
+            if asked {
+                let id = shift_librqbit_id(t.id()).unwrap();
+                e.resume_for(id, 0).await.unwrap();
+            }
+            assert!(settled.await.unwrap());
+            if asked && was_paused {
+                // Stopped in the middle of a check, it is paused when that is over.
+                let u = e
+                    .session
+                    .add_torrent(AddTorrent::from_bytes(torrent_2.clone()), Some(again))
+                    .await;
+                let u = u.unwrap().into_handle().unwrap();
+                assert!(is_checking_files(&u), "the check was over too soon to test");
+                let id = shift_librqbit_id(u.id()).unwrap();
+                e.resume_for(id, 0).await.unwrap();
+                e.stop(id, false).await.unwrap();
+                u.wait_until_initialized().await.unwrap();
+                for _ in 0..100 {
+                    if u.is_paused() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert!(u.is_paused(), "stopped while its files were checked");
+            }
+            assert_eq!(
+                !t.is_paused(),
+                asked,
+                "was paused: {was_paused}, asked for: {asked}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
