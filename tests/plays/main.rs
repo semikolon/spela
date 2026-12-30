@@ -5,6 +5,7 @@
 //! `cargo test --test plays`. Needs ffmpeg; skipped where it is missing.
 #![cfg(unix)]
 
+mod browser;
 mod player;
 mod world;
 
@@ -355,6 +356,16 @@ async fn after_a_restart_nothing_downloads_unasked() {
 
 fn e1_size(l: &Listed) -> u64 {
     std::fs::metadata(&l.file).unwrap().len()
+}
+
+fn on_disk_one(path: &std::path::Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).unwrap();
+    if m.is_dir() {
+        on_disk(path)
+    } else {
+        m.blocks() * 512
+    }
 }
 
 /// Bytes really written below a folder, holes not counted.
