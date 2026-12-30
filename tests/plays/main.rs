@@ -412,16 +412,16 @@ async fn a_poor_copy_on_the_disk_does_not_replace_the_choice() {
     let mut w = World::new().await;
     let r = Release::of(
         &uhd(1, "GRP"),
-        film(Subs::English, Shape::Mkv, false),
+        film(Subs::English, Shape::Mkv, true),
         80,
         Swarm::Fast,
     );
     let e1 = w.release(E1, r).await;
-    let poor = film(Subs::English, Shape::Mkv, true);
+    let poor = film(Subs::English, Shape::Mkv, false);
     std::fs::copy(
         poor,
         w.media()
-            .join("Harbour.Lights.S01E01.720p.WEB.x265-TINY.mkv"),
+            .join("Harbour.Lights.S01E01.2160p.WEB-DL.DDP5.1.H.265-TINY.mkv"),
     )
     .unwrap();
     w.start().await;

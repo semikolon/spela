@@ -45,20 +45,21 @@ pub enum Shape {
     Mp4IndexLast,
 }
 
-/// Real video, made once by ffmpeg and kept in cargo's own folder for tests.
-pub fn film(subs: Subs, shape: Shape, low_bitrate: bool) -> PathBuf {
+/// Real video, made once by ffmpeg and kept in cargo's own folder for tests: 115 MB, or twice that.
+pub fn film(subs: Subs, shape: Shape, long: bool) -> PathBuf {
     static MAKING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = MAKING.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("films-1");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("films-2");
     std::fs::create_dir_all(&dir).unwrap();
     let ending = if shape == Shape::Mkv { "mkv" } else { "mp4" };
-    let out = dir.join(format!("{subs:?}-{low_bitrate}.{ending}"));
+    let out = dir.join(format!("{subs:?}-{long}.{ending}"));
     if out.exists() {
         return out;
     }
-    let picture = dir.join(format!("picture-{low_bitrate}.mkv"));
+    let picture = dir.join(format!("picture-{long}.mkv"));
     if !picture.exists() {
-        let rate = if low_bitrate { "3M" } else { "24M" };
+        let rate = "24M";
+        let secs = if long { 2 * FILM_SECS } else { FILM_SECS };
         let new = dir.join("new.mkv");
         run(Command::new("ffmpeg")
             .args(["-y", "-v", "error", "-f", "lavfi", "-i"])

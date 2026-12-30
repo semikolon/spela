@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Do the tests in tests/plays notice the faults they are named for?
+
+Puts one old fault back into the code at a time, runs its test, and takes the fault out again. A
+fault nobody sees means a test that shows nothing. Run after changing a test or the rule behind it:
+
+    bin/put-old-faults-back.py            all of them, some minutes
+    bin/put-old-faults-back.py pin gone   only these
+
+Needs a committed tree, since it edits the sources for as long as each test runs."""
+import pathlib, re, subprocess, sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+S, T = "src/server.rs", "src/torrent_engine.rs"
+# name, file, the rule, the rule as it was before, the test
+FAULTS = [
+    ("own-subtitles", S, 'if crate::subtitles::has_embedded_track(src, "eng").await {', "if false {", "a_film_with_its_own_subtitles"),
+    ("subtitle-wait", S, "VLC_SUB_WAIT: std::time::Duration = std::time::Duration::from_secs(8);",
+     "VLC_SUB_WAIT: std::time::Duration = std::time::Duration::from_secs(300);", "a_subtitle_that_takes_long"),
+    ("pause-after-check", T, "    if !is_wanted() && !t.is_paused() && session", "    if false && !t.is_paused() && session", "after_a_restart_nothing"),
+    ("pin", S, "    let (Some(raw), Some(key)) = (pin.ih, pin.identity()) else {", "    let (Some(raw), Some(key)) = (None::<&str>, pin.identity()) else {", "a_search_meanwhile"),
+    ("pin-file", S, '        Some(i) => format!("{}:{}", ih.to_ascii_lowercase(), i),', '        Some(_) => format!("{}:whole", ih.to_ascii_lowercase()),', "two_episodes_of_one_pack"),
+    ("holes", S, "    logical_bytes > 0 && physical_bytes >= logical_bytes\n", "    logical_bytes > 0 && physical_bytes > 0\n", "a_file_with_holes"),
+    ("poor-copy", S, "    have >= (want as f64 * MIN_BYPASS_SIZE_FRACTION) as u64\n", "    have > 0\n", "a_poor_copy"),
+    ("gone", S, "    let stopped = reap_all_vlc_torrents(&state).await;", "    let stopped = 0;", "closing_vlc"),
+    ("superseded", S, "    for tid in to_stop {\n        let st = state.clone();", "    for tid in to_stop.into_iter().take(0) {\n        let st = state.clone();", "only_the_last_of_two"),
+    ("resume", S, "    let resume = if complete_on_disk {", "    let resume = if true || complete_on_disk {", "a_play_resumes_only"),
+    ("rival", S, "        0 => true, // the caller has waited RIVAL_AFTER", "        0 => false,", "a_starved_source"),
+    ("on-the-page", S, "    // vlc_stream_title", "", "a_film_from_the_disk_counts"),
+    ("index-down", "src/search.rs", "Ok(v) if status.is_success() && v[\"streams\"].is_array() => {", "Ok(v) if status.is_success() => {", "when_the_index_is_down"),
+]
+
+chosen = sys.argv[1:]
+unseen = 0
+for name, file, rule, before, test in FAULTS:
+    if chosen and name not in chosen:
+        continue
+    path = root / file
+    source = path.read_text()
+    if source.count(rule) != 1:
+        print(f"{name:18} the rule is no longer in {file} as written here: bring this list up to date")
+        unseen += 1
+        continue
+    path.write_text(source.replace(rule, before))
+    try:
+        r = subprocess.run(["nice", "cargo", "test", "--test", "plays", test], cwd=root, capture_output=True, text=True)
+    finally:
+        path.write_text(source)
+    out = r.stdout + r.stderr
+    why = re.search(r"panicked at [^\n]*\n([^\n]*)", out)
+    verdict = "seen" if "... FAILED" in out else "NOT SEEN" if "test result: ok. 1" in out else "DID NOT RUN"
+    unseen += verdict != "seen"
+    print(f"{name:18} {verdict:11} {why[1][:130] if why else ''}", flush=True)
+sys.exit(1 if unseen else 0)
