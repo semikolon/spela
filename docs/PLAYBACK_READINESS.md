@@ -51,7 +51,16 @@ are here (`opening_is_here`).
 the swarm is asked for the release's description and for peers, never for video, so a play starts with
 both known. Peer supply is what a slow first piece lacks
 ([July's research](librqbit_streaming_faststart_research_2026_07_05.md)). Downloads still wait for a
-deliberate play choice.
+deliberate play choice. ▶ on the start page searches and plays in one go, with no list to read meanwhile,
+so the first Continue row and the first New Episodes row are looked up when the page is asked for, and the
+next episode when `/up-next` is (`prepare_play`, at most every 25 minutes a title).
+
+**The first and the last piece are shared.** A reader can use nothing of a piece before all of it is
+here, and one peer used to fetch a whole piece of 8 to 16 MB alone. In our librqbit fork up to three peers
+fetch different parts of the first two pieces a stream waits for, from the outset. Later pieces get help
+only when they are late, since sharing every piece fetched the file 2.3 times over. A chunk that one peer was asked
+for is asked of another only when that one has almost nothing else to do. Four equal seeders and one 4 MB
+piece: 0.4 s instead of 3.2 s, with 1.14 times the file fetched (`e2e_stream.rs` in the fork).
 
 **A slow first piece.** A pick with nothing of its opening after 2 s gets an equal started beside it
 (`rival_for`): the same resolution, 0.7 to 1.5 times its bytes, ranked below it, the best seeded. The

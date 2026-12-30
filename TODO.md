@@ -19,21 +19,14 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
 ### Faster starts: what comes next
 
 The rules in force: `docs/PLAYBACK_READINESS.md`. The timing tools (search, click, VLC's reading, stalls, on a test copy) are in the
-maintainer's dotfiles, `tools/spela-start-timing/`. Before a play the list is looked up; VLC opens on measured delivery; a slow pick gets an
-equal beside it. Measured on a separate test copy, eight titles played the way VLC does: ready in 5 s with good peers and no stall, 40 s or
-more for a few with 26 to 32 claimed seeds. In order of what they give:
+maintainer's dotfiles, `tools/spela-start-timing/`. With good peers a title is ready in 3 to 5 s; a few with 26 to 32 claimed seeds took 40 s
+or more. In order of what they give:
 
-1. **VLC starts in 2 s, and 0.2 is possible.** VLC for macOS ships without its plug-in list and macOS forbids writing into an app, so it opens
-   461 plug-ins at every start. A copy of its `Contents` in a plain folder (not `.app`) can write the list: run that copy once with
-   `--reset-plugins-cache --no-audio`. Then the ordinary VLC started with `VLC_PLUGIN_PATH=<copy>/MacOS/plugins` and `--no-plugins-scan` is
-   ready in 0.2 s and keeps its own identity and permissions. To build in the Mac's `spela-vlc-launch`: make the copy again when VLC's
-   version changes, use the ordinary start when it is missing. Not yet run with a window or with sound.
-2. **Connect before the click, without fetching video.** The first piece waits for peers to connect and unchoke (up to 15 s). A torrent whose
-   requests are held back until the play could have both done while the list is read: a gate before the piece requests in our librqbit fork,
-   with a storage that creates no file until the first write, and an end after a minute without a play. Also for the next episode.
-3. **Share the opening pieces between peers from the start.** One peer fetches a whole 8 to 16 MB piece; the first and the last piece often
-   decide the wait (`URGENT_PIECES`, `HELP_GRACE` in the fork). Helpers fetching different chunks from the first second would cost little.
-4. **More reachable peers:** compare upstream's version with uTP against ours, on the same releases, before any upgrade.
+1. **Connect before the click, without fetching video.** With the list looked up, the first byte comes 0.5 to 2 s after the click, and most of
+   that is connecting and being unchoked. A torrent whose requests are held back until the play could have both done: a gate before the piece
+   requests in our librqbit fork, with a storage that creates no file until the first write, and an end after a minute without a play.
+2. **More reachable peers**, which is what the slow titles lack: compare upstream's version with uTP against ours, on the same releases,
+   before any upgrade.
 
 **May spela restart during a film?** His question: *"we needn't worry about redeploys while playing, in the future, perhaps? Make sure this is
 absolutely safe before making this change of policy, however!"* Seen: 30 December VLC asked again from the same byte 4 s after a restart and
