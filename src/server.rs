@@ -127,6 +127,9 @@ pub struct ServerState {
     /// would spawn another identical fetch. Membership means "do not spawn again",
     /// never "the file is on disk" — the cache file's own existence is that answer.
     pub sub_warmed: Mutex<HashSet<String>>,
+    /// One subtitle is fetched at a time: they all go through one shared file, and two at once
+    /// read the same film twice.
+    pub sub_fetch: tokio::sync::Mutex<()>,
     /// 2026-07-07: the web-remote scrubber's LIVE playback position, distinct
     /// from the resume HWM in state.json. The HWM (`get_position`) is
     /// max-only (`save_position_smart` refuses to move it backward), so it can
@@ -691,6 +694,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         prepared: Mutex::new(HashMap::new()),
         starts: Mutex::new(HashMap::new()),
         sub_warmed: Mutex::new(HashSet::new()),
+        sub_fetch: tokio::sync::Mutex::new(()),
         sub_missing: Mutex::new(HashMap::new()),
         tv_file: Mutex::new(None),
         tv_play_number: Default::default(),
@@ -14290,6 +14294,9 @@ async fn handle_audio_control(
 /// following days, so a re-play tomorrow must look again.
 const SUB_MISSING_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+/// How long the start of a film waits for a subtitle that is still being fetched.
+const VLC_SUB_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// 2026-09-05: cache key for one title's external English subtitle. Keyed by
 /// IMDb id + `sNNeMM`, because `fetch_subtitles` writes to a single shared
 /// `subtitle_<lang>.srt` in media_dir — one path for every title on the box, so
@@ -14333,24 +14340,40 @@ async fn ensure_vlc_subtitle(
     };
     let key = vlc_sub_cache_key(&imdb, season, episode);
     let cached = vlc_sub_cache_path(&state.media_dir, &key);
-    // Answer a known-missing subtitle instantly rather than re-running the whole
-    // lookup for each of VLC's retries.
-    if let Some(at) = lock_recover(&state.sub_missing).get(&key) {
-        if at.elapsed() < SUB_MISSING_TTL {
-            return None;
+    let known = || {
+        // Answer a known-missing subtitle instantly rather than re-running the whole
+        // lookup for each of VLC's retries.
+        if let Some(at) = lock_recover(&state.sub_missing).get(&key) {
+            if at.elapsed() < SUB_MISSING_TTL {
+                return Some(None);
+            }
         }
+        // A cached file that is merely present is not enough — an empty or truncated
+        // one would be served forever. 200 bytes is the same non-trivial bar
+        // `extract_embedded_subtitle` applies to a freshly extracted track.
+        let size = std::fs::metadata(&cached).map(|m| m.len()).unwrap_or(0);
+        (size > 200).then(|| Some(cached.clone()))
+    };
+    if let Some(answer) = known() {
+        return answer;
     }
-    // A cached file that is merely present is not enough — an empty or truncated
-    // one would be served forever. 200 bytes is the same non-trivial bar
-    // `extract_embedded_subtitle` applies to a freshly extracted track.
-    if std::fs::metadata(&cached).map(|m| m.len()).unwrap_or(0) > 200 {
-        return Some(cached);
+    let _one_at_a_time = state.sub_fetch.lock().await;
+    if let Some(answer) = known() {
+        return answer;
     }
     let local_source: Option<std::path::PathBuf> = resolve_local_file_for_result(state, id, pin)
         .into_iter()
         .chain(resolve_local_file_lenient(state, id, pin))
         .map(|(p, _)| p)
         .find(|p| is_physically_full(p, 0));
+    // VLC shows the file's own track by itself (`sub-language=en,eng` in the playlist). Taking it
+    // out first reads the whole file, five minutes for 24 GB, and VLC waits for it.
+    if let Some(src) = local_source.as_deref() {
+        if crate::subtitles::has_embedded_track(src, "eng").await {
+            // Not noted as missing: another release of the same episode may lack the track.
+            return None;
+        }
+    }
     let client = reqwest::Client::new();
     let fetched = crate::subtitles::fetch_subtitles(
         &client,
@@ -14438,7 +14461,7 @@ fn spawn_vlc_subtitle_warm(state: &SharedState, id: usize, pin: VlcPin<'_>) {
             // Nothing exists for this title — allow a later retry (OpenSubtitles
             // gains files for a fresh episode over the following days).
             lock_recover(&state.sub_warmed).remove(&key);
-            tracing::info!("no English subtitle found yet for {key}");
+            tracing::info!("no English subtitle to add for {key}");
         }
     });
 }
@@ -14460,7 +14483,17 @@ async fn handle_vlc_sub(
     axum::extract::Query(pin): axum::extract::Query<VlcPinQuery>,
 ) -> axum::response::Response {
     let id = remap_id_by_infohash(&state, id, VlcPin::from_query(&pin));
-    match ensure_vlc_subtitle(&state, id, VlcPin::from_query(&pin)).await {
+    // VLC shows nothing until this is answered. The fetch begun by the readiness poll goes on
+    // without it, so a subtitle that comes too late is there for the next play.
+    let found = tokio::time::timeout(
+        VLC_SUB_WAIT,
+        ensure_vlc_subtitle(&state, id, VlcPin::from_query(&pin)),
+    )
+    .await;
+    if found.is_err() {
+        tracing::warn!("VLC starts without its subtitle: not here after {VLC_SUB_WAIT:?}");
+    }
+    match found.ok().flatten() {
         Some(path) => match tokio::fs::read(&path).await {
             Ok(bytes) => axum::response::Response::builder()
                 .status(200)

@@ -186,6 +186,36 @@ async fn extract_embedded_subtitle(source: &Path, lang: &str, dest_srt: &Path) -
     Ok(false)
 }
 
+/// Does the file carry a subtitle track in this language itself, as text or as images? Read from
+/// its header, so it costs the same for a large file.
+pub async fn has_embedded_track(source: &Path, lang: &str) -> bool {
+    if !crate::transcode::opening_is_here(source) {
+        return false;
+    }
+    let probe = tokio::process::Command::new("ffprobe")
+        .args(["-v", "quiet", "-print_format", "json", "-show_streams"])
+        .args(["-select_streams", "s"])
+        .arg(source)
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(std::time::Duration::from_secs(5), probe).await {
+        Ok(Ok(out)) => serde_json::from_slice(&out.stdout)
+            .is_ok_and(|streams: Value| lists_language(&streams, lang)),
+        _ => false,
+    }
+}
+
+fn lists_language(probe: &Value, lang: &str) -> bool {
+    let want = iso639_1_to_2(lang);
+    probe["streams"].as_array().is_some_and(|streams| {
+        streams.iter().any(|s| {
+            s["tags"]["language"]
+                .as_str()
+                .is_some_and(|l| l.eq_ignore_ascii_case(want))
+        })
+    })
+}
+
 /// Fetch subtitles. Apr 28, 2026: now prefers the source MKV's embedded
 /// English-translation track over OpenSubtitles when a local source file
 /// is provided and contains a usable track. Falls back to the original
@@ -538,7 +568,23 @@ mod sidecar_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{iso639_1_to_2, srt_to_vtt};
+    use super::{iso639_1_to_2, lists_language, srt_to_vtt};
+
+    /// What ffprobe says of two of the tracks of the Ahsoka S01E08 remux whose subtitles spela
+    /// read 24 GB for, twice at once, while VLC stood waiting (2026-12-30).
+    #[test]
+    fn a_track_in_the_language_is_found_whatever_its_kind() {
+        let probe = serde_json::json!({"streams": [
+            {"index": 16, "codec_name": "subrip", "disposition": {"default": 0, "forced": 0},
+             "tags": {"language": "eng", "title": "English"}},
+            {"index": 17, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "eng", "title": "English (SDH)"}},
+        ]});
+        assert!(lists_language(&probe, "eng"));
+        assert!(lists_language(&probe, "en"));
+        assert!(!lists_language(&probe, "swe"));
+        assert!(!lists_language(&serde_json::json!({"streams": []}), "eng"));
+        assert!(!lists_language(&serde_json::json!({}), "eng"));
+    }
 
     /// OpenSubtitles takes ISO 639-2, spela's config and TMDB speak 639-1, and a wrong
     /// code does not error — it silently fetches nothing, or the wrong language.
