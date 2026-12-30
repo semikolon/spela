@@ -142,6 +142,10 @@ pub struct TorrentStartInfo {
 #[derive(Debug, Clone)]
 pub struct TorrentProgress {
     pub bytes_downloaded: u64,
+    /// Bytes received from peers since the torrent last went live, counted as they arrive.
+    /// `bytes_downloaded` grows only by whole pieces (8 to 16 MB in a large file) and holds what
+    /// was on disk before, so over a second or two it says nothing about speed.
+    pub bytes_fetched: u64,
     pub bytes_total: u64,
     pub peers_connected: usize,
     pub speed_bps: u64,
@@ -1278,7 +1282,7 @@ pub(crate) fn parse_mbps_string(s: &str) -> f64 {
 fn stats_to_progress(stats: &TorrentStats) -> TorrentProgress {
     use librqbit::TorrentStatsState;
 
-    let (peers_connected, speed_bps) = match &stats.live {
+    let (peers_connected, speed_bps, bytes_fetched) = match &stats.live {
         Some(live) => {
             // `peer_stats` lives inside `snapshot` per librqbit 8.1.x.
             // The Speed type's Display formats as e.g. "3.2 MB/s"; multiply
@@ -1287,9 +1291,13 @@ fn stats_to_progress(stats: &TorrentStats) -> TorrentProgress {
             // exact precision doesn't matter, but format-stability does.
             let mbps = parse_mbps_string(&format!("{}", live.download_speed));
             let bps = (mbps * 125_000.0) as u64; // mbps * 1e6 / 8
-            (live.snapshot.peer_stats.live, bps)
+            (
+                live.snapshot.peer_stats.live,
+                bps,
+                live.snapshot.fetched_bytes,
+            )
         }
-        None => (0, 0),
+        None => (0, 0, 0),
     };
 
     let state = match stats.state {
@@ -1301,6 +1309,7 @@ fn stats_to_progress(stats: &TorrentStats) -> TorrentProgress {
 
     TorrentProgress {
         bytes_downloaded: stats.progress_bytes,
+        bytes_fetched,
         bytes_total: stats.total_bytes,
         peers_connected,
         speed_bps,

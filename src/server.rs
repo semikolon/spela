@@ -2058,8 +2058,7 @@ impl BufferProgress {
         now.duration_since(self.advanced_at).as_secs() >= 90
     }
     /// Bytes per second that arrived over at least the last `secs`, or None before this wait
-    /// has lasted that long. Measured from what the polls saw arrive, never from what was on
-    /// disk already.
+    /// has lasted that long. What was on disk already is never a delivery.
     fn delivery(&self, secs: f64, now: Instant) -> Option<f64> {
         let (last, end) = *self.arrivals.back()?;
         let (from, start) = *self
@@ -2070,8 +2069,16 @@ impl BufferProgress {
         let took = last.duration_since(from).as_secs_f64();
         (took > 0.0).then(|| end.saturating_sub(start) as f64 / took)
     }
-    fn record_arrival(&mut self, downloaded: u64, now: Instant) {
-        self.arrivals.push_back((now, downloaded));
+    /// `fetched` is `TorrentProgress::bytes_fetched`; it starts over when a torrent is resumed.
+    fn record_arrival(&mut self, fetched: u64, now: Instant) {
+        if self
+            .arrivals
+            .back()
+            .is_some_and(|(_, last)| fetched < *last)
+        {
+            self.arrivals.clear();
+        }
+        self.arrivals.push_back((now, fetched));
         while self.arrivals.len() > 2
             && now.duration_since(self.arrivals[1].0) >= std::time::Duration::from_secs(8)
         {
@@ -2085,12 +2092,18 @@ impl BufferProgress {
         bitrate > 0
             && EARLY_OPENINGS.iter().any(|e| {
                 opening as f64 >= (e.video_secs * video).max(e.at_least as f64)
-                    && self
-                        .delivery(e.measured_secs, now)
-                        .is_some_and(|rate| rate >= e.times_bitrate * video)
+                    // Over the whole time asked for, and still so in its last moments: a source
+                    // that has just stopped keeps a fine average for seconds.
+                    && [e.measured_secs, NOW_SECS].iter().all(|secs| {
+                        self.delivery(*secs, now)
+                            .is_some_and(|rate| rate >= e.times_bitrate * video)
+                    })
             })
     }
 }
+
+/// How far back "right now" reaches when a delivery is measured.
+const NOW_SECS: f64 = 1.5;
 
 /// One way for VLC to open early: the video arrives at `times_bitrate` its own bitrate over
 /// `measured_secs`, and `video_secs` of it (and `at_least` bytes) are here from the start.
@@ -2105,7 +2118,7 @@ struct EarlyOpening {
 /// start and buffers 3 s itself, which is why 3 s of video is the floor.
 const EARLY_OPENINGS: [EarlyOpening; 3] = [
     EarlyOpening {
-        measured_secs: 1.5,
+        measured_secs: NOW_SECS,
         times_bitrate: 2.0,
         video_secs: 3.0,
         at_least: 4 * 1024 * 1024,
@@ -2313,15 +2326,19 @@ async fn rival_that_opens_first(
     let engine = &state.torrent_engine;
     engine.hold_opening(rtid, rfi as usize);
     let (have, target) = engine.startup_buffer(rtid, rfi as usize).await;
-    // Measure its delivery from now on, so that a winner can open at once.
+    // Its delivery is measured from now on, by the same rules as the pick's, so that a winner
+    // has nothing left to prove. Its own bytes only, and none while its files are checked.
     if let Some(p) = engine.progress(rtid) {
         let now = Instant::now();
+        let checking = p.state == crate::torrent_engine::TorrentState::Initializing;
         let mut progress = lock_recover(&state.vlc_buffer_progress);
         let sample = progress
             .entry((rtid, rfi))
             .or_insert_with(|| BufferProgress::new(have, p.bytes_downloaded, now));
-        sample.polled_at = now;
-        sample.record_arrival(p.bytes_downloaded, now);
+        sample.stalled(have, p.bytes_downloaded, checking, now);
+        if !checking {
+            sample.record_arrival(p.bytes_fetched, now);
+        }
     }
     if have < RIVAL_OPENING.min(target).max(1)
         || have <= opening.saturating_mul(2)
@@ -13172,12 +13189,13 @@ async fn handle_vlc_ready(
     state
         .torrent_engine
         .hold_opening(tid, file_index.unwrap_or(0) as usize);
-    let (bytes, total, finished, peers, speed, initializing) = state
+    let (bytes, fetched, total, finished, peers, speed, initializing) = state
         .torrent_engine
         .progress(tid)
         .map(|p| {
             (
                 p.bytes_downloaded,
+                p.bytes_fetched,
                 p.bytes_total,
                 p.finished
                     && state
@@ -13188,7 +13206,7 @@ async fn handle_vlc_ready(
                 p.state == crate::torrent_engine::TorrentState::Initializing,
             )
         })
-        .unwrap_or((0, 0, false, 0, 0, false));
+        .unwrap_or((0, 0, 0, false, 0, 0, false));
 
     // STALL GATE — the VLC twin of do_play's `check_torrent_progress`.
     //
@@ -13288,7 +13306,7 @@ async fn handle_vlc_ready(
             .or_insert_with(|| BufferProgress::new(opening_bytes, bytes, now));
         let stalled = sample.stalled(opening_bytes, bytes, initializing, now);
         if !initializing {
-            sample.record_arrival(bytes, now);
+            sample.record_arrival(fetched, now);
         }
         let early = !initializing && sample.early_opening(opening_bytes, bitrate, now);
         if !finished && !initializing && sample.worth_logging(opening_bytes, ends_ok) {
@@ -20065,6 +20083,18 @@ mod opening_progress_tests {
         assert!(opens(1.3, 7.0, 20.1));
         assert!(!opens(0.9, 7.0, 21.0), "slower than the film plays");
         assert!(!opens(0.0, 7.0, 21.0), "what lay on disk is no delivery");
+        // Six seconds at three times the bitrate, then nothing for two.
+        let (mut p, now) = arriving(0, 3.0 * SEC, 6.0);
+        assert!(p.early_opening(secs(21.0), BITRATE, now));
+        let later = now + Duration::from_secs(2);
+        p.record_arrival((18.0 * SEC) as u64, later);
+        assert!(
+            !p.early_opening(secs(21.0), BITRATE, later),
+            "it has stopped"
+        );
+        // Paused and resumed: the count starts over, and so does the measurement.
+        p.record_arrival(1000, later + Duration::from_secs(1));
+        assert!(p.delivery(0.5, later + Duration::from_secs(1)).is_none());
         let (p, now) = arriving(0, 9.0 * SEC, 7.0);
         assert!(!p.early_opening(secs(21.0), 0, now), "bitrate unknown");
         assert!(
