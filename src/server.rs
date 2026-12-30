@@ -95,7 +95,7 @@ pub struct ServerState {
     pub vlc_intents: Mutex<HashMap<String, (Instant, u64, crate::search::SearchResult)>>,
     /// Result ids whose source race has already been run, so a ~1.5s poll cannot start a
     /// fresh race on every tick.
-    pub vlc_raced: Mutex<HashSet<usize>>,
+    pub vlc_raced: Mutex<HashMap<String, Instant>>,
     /// The release running beside a slow pick, by the pick's magnet.
     pub vlc_rivals: Mutex<HashMap<String, Rivals>>,
     /// Titles whose likely plays were looked up ahead of a search, and when (`prepare_play`).
@@ -686,7 +686,7 @@ pub async fn run_server(mut config: Config) -> anyhow::Result<()> {
         vlc_first_poll: Mutex::new(HashMap::new()),
         vlc_buffer_progress: Mutex::new(HashMap::new()),
         vlc_intents: Mutex::new(HashMap::new()),
-        vlc_raced: Mutex::new(HashSet::new()),
+        vlc_raced: Mutex::new(HashMap::new()),
         vlc_rivals: Mutex::new(HashMap::new()),
         prepared: Mutex::new(HashMap::new()),
         starts: Mutex::new(HashMap::new()),
@@ -2148,6 +2148,13 @@ pub fn vlc_stall_gate_secs(total_bytes: u64) -> u64 {
     }
 }
 
+/// Whether this release may race: it has not in the last ten minutes. The longest wait for a
+/// source is fifteen, so a wait has one race, two at the most.
+fn first_race(raced: &mut HashMap<String, Instant>, magnet: &str, now: Instant) -> bool {
+    raced.retain(|_, at| now.duration_since(*at) < std::time::Duration::from_secs(600));
+    raced.insert(magnet.to_string(), now).is_none()
+}
+
 /// The VLC-path twin of `maybe_race_sources`.
 ///
 /// Same gate, same tested racer, different return type: the Chromecast path hands
@@ -2165,20 +2172,27 @@ pub fn vlc_stall_gate_secs(total_bytes: u64) -> u64 {
 /// Measured against the live API the same day: Silo S03E10 came back 3024 / 1844 /
 /// 919 seeds, and the counts sit in Torrentio's `title` text as `👤 <n>`, parsed
 /// correctly by `parse_torrentio_title` throughout. The ranker is not blind.
-async fn maybe_race_sources_for_vlc(state: &SharedState, rid: usize) -> Option<usize> {
+async fn maybe_race_sources_for_vlc(
+    state: &SharedState,
+    rid: usize,
+    pin: VlcPin<'_>,
+) -> Option<usize> {
     if !state.config.race_sources_enabled {
         return None;
     }
-    // One race per source per session. The readiness endpoint is polled every ~1.5s and
-    // a race started on every tick would be a stampede, not a rescue.
-    {
-        let mut raced = lock_recover(&state.vlc_raced);
-        if raced.contains(&rid) {
-            return None;
-        }
-        raced.insert(rid);
+    // The list this play was chosen from, not whatever was searched for since.
+    let search = vlc_search(state, pin)?;
+    let magnet = search
+        .results
+        .iter()
+        .find(|r| r.id == rid)
+        .map(|r| r.magnet.clone())?;
+    // One race per source and wait. The readiness endpoint is polled every ~1.5s and a race
+    // started on every tick would be a stampede, not a rescue. By the release, not by its place
+    // in a list: kept by place, the first film whose top result raced ended every later race.
+    if !first_race(&mut lock_recover(&state.vlc_raced), &magnet, Instant::now()) {
+        return None;
     }
-    let search = AppState::load_last_search(&state.state_dir)?;
     let selected_seeds = search
         .results
         .iter()
@@ -13451,7 +13465,8 @@ async fn handle_vlc_ready(
     // delivering NOTHING. Runs at most once per source; the winner is returned as a
     // switch so the remote can move to it using the same rotation plumbing.
     if judge_now && race_due {
-        if let Some(winner) = maybe_race_sources_for_vlc(&state, id).await {
+        if let Some(winner) = maybe_race_sources_for_vlc(&state, id, VlcPin::from_query(&pin)).await
+        {
             if winner != id {
                 return Json(json!({
                     "ready": false, "pct": 0, "switch_to": winner, "phase": "better source found",
@@ -13528,7 +13543,9 @@ async fn handle_vlc_ready(
     // when what is on disk cannot open the episode.
     if !judge_now && !ready {
         if race_due {
-            if let Some(winner) = maybe_race_sources_for_vlc(&state, id).await {
+            if let Some(winner) =
+                maybe_race_sources_for_vlc(&state, id, VlcPin::from_query(&pin)).await
+            {
                 if winner != id {
                     return Json(json!({
                         "ready": false, "pct": 0, "switch_to": winner, "phase": "better source found",
@@ -15490,6 +15507,16 @@ mod tests {
 
     fn dead_source() -> Value {
         source_error("Torrent has no active seeds (0% after 12s)".into()).0
+    }
+
+    #[test]
+    fn every_release_may_race_and_only_once_a_wait() {
+        let (mut raced, now) = (HashMap::new(), Instant::now());
+        let later = |secs| now + std::time::Duration::from_secs(secs);
+        assert!(first_race(&mut raced, "one film", now));
+        assert!(!first_race(&mut raced, "one film", later(2)));
+        assert!(first_race(&mut raced, "the next film", later(3)));
+        assert!(first_race(&mut raced, "one film", later(700)));
     }
 
     #[test]

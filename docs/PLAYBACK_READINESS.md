@@ -63,10 +63,15 @@ for is asked of another only when that one has almost nothing else to do. Four e
 piece: 0.4 s instead of 3.2 s, with 1.14 times the file fetched (`e2e_stream.rs` in the fork).
 
 **A slow first piece.** A pick with nothing of its opening after 2 s gets an equal started beside it
-(`rival_for`): the same resolution, 0.7 to 1.5 times its bytes, ranked below it, the best seeded. The
-wait moves to whichever can be opened first, by the rules above, and the other is stopped. Being
-ahead is not enough. It compares what has arrived, and only between equals, since the older race once traded a good picture for a starved one
-(2026-09-06). Each source is measured on its own bytes, also while it runs as the second.
+(`rivals_for`): the same resolution, 0.7 to 1.5 times its bytes, ranked below it, the best seeded. When neither has
+sent anything 4 s later, one more is started, never a third. The wait moves to whichever can be opened first, by the
+rules above, and the others are stopped. Being ahead is not enough. It compares what has arrived, and only between
+equals, since the older race once traded a good picture for a starved one (2026-09-06). Each source is measured on its
+own bytes, also while it runs as the second. A silent pick is not declared dead while an equal beside it delivers.
+
+**The older race** (`maybe_race_sources_for_vlc`: a pick with no bytes, no peers and no speed after 8 s) runs only where no
+equal is running. It holds the page's request for up to 15 s, which hid an equal whose whole opening had been here for
+20 s. It is remembered by release: kept by place in the list, the first film whose top result raced ended every later race.
 
 ## Complete files and stable identity
 
