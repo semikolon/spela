@@ -9,10 +9,19 @@ the tail), but is not proof that the opening video is available.
 
 The live VLC readiness gate uses `TorrentEngine::startup_buffer` to verify an opening
 prefix through librqbit FileStream with bounded reads. With both container ends present,
-the normal opening target is 64 MiB (bounded by file size). The user-approved optimistic
-path requires **six seconds** of observed new-byte delivery averaging at least **1.2×
-the media bitrate**, current speed above that threshold, and a contiguous cushion of
-at least **20 seconds and 16 MiB**. Unknown bitrate keeps the conservative prefix gate.
+the normal opening target is 64 MiB (bounded by file size). VLC opens before that on **measured
+delivery** (`EARLY_OPENINGS`): the faster the source delivers against the video's own bitrate, the
+less has to be here first, from 3 seconds of video at twice the bitrate over 1.5 s to 20 seconds at
+1.2 times over 6 s, which was the only early way until 2026-12-30. The rules behind it, from October:
+- Bytes already on disk are never a delivery. It counts `bytes_fetched`, what peers sent, as it
+  arrives; `bytes_downloaded` grows by whole pieces, 8 to 16 MB, and over a second or two it makes a
+  slow source look fast.
+- The source must deliver now, not only on average, and a pause, a file check or 15 s without a poll
+  starts the measurement over.
+- An unknown bitrate keeps the 64 MiB. It is read from the file's first megabyte
+  (`transcode::probe_input`). Until 2026-12-30 it was known only from 100 MB on, so the early way
+  never applied.
+
 A completed torrent can bypass startup buffering. There is no 15%-of-file requirement.
 
 This is a startup heuristic, not a guarantee of uninterrupted future delivery. Static
@@ -23,7 +32,8 @@ opening position; a previous session's playhead must not contaminate readiness.
 growth or new downloaded bytes before reporting a stall. New pieces elsewhere count as
 progress: rarest-first delivery need not extend the prefix on every poll. Initialization
 and polling gaps reset this observation window. This is distinct from the older
-zero-byte/zero-peer race trigger (12 seconds, or 30 for large sources); do not describe
+zero-byte/zero-peer race trigger (12 seconds, or 30 for large sources), and from the rival of a
+slow pick (below); do not describe
 all fallback timers as one 90-second rule.
 
 The HUD's `open_pct` measures progress toward the opening gate, not download completion.
@@ -35,6 +45,18 @@ replace them with information from the actual served file.
 **A poll never waits for something the download decides.** ffprobe on a file with its header here and the rest missing reads
 through every missing byte, minutes for a large file, so a file is probed only once its first 16 MB are here, and for at most
 5 s (`transcode::opening_is_here`, `run_probe`). A new question asked of an unfinished file goes through the same two.
+
+**Before the click.** A shown result list has its likeliest plays looked up (`look_up_likely_plays`):
+the swarm is asked for the release's description and for peers, never for video, so a play starts with
+both known. Peer supply is what a slow first piece lacks
+([July's research](librqbit_streaming_faststart_research_2026_07_05.md)). Downloads still wait for a
+deliberate play choice.
+
+**A slow first piece.** A pick with nothing of its opening after 2 s gets an equal started beside it
+(`rival_for`): the same resolution, 0.7 to 1.5 times its bytes, ranked below it, the best seeded. The
+wait moves to whichever has its opening first and the other is stopped. It compares what has
+arrived, and only between equals, since the older race once traded a good picture for a starved one
+(2026-09-06). Each source is measured on its own bytes, also while it runs as the second.
 
 ## Complete files and stable identity
 
