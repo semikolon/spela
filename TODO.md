@@ -16,6 +16,29 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
   switch in the remote.
 - The same helper is where the VLC relay belongs, so that VLC control works for others as well.
 
+### Faster starts: what comes next (from 30 December)
+
+The rules in force: `docs/PLAYBACK_READINESS.md`. Before a play the list is looked up; VLC opens on measured delivery; a slow pick gets an
+equal beside it. Measured on a separate test copy, eight titles played the way VLC does: ready in 5 s with good peers and no stall, 40 s or
+more for a few with 26 to 32 claimed seeds. In order of what they give:
+
+1. **VLC starts in 2 s, and 0.2 is possible.** VLC for macOS ships without its plug-in list and macOS forbids writing into an app, so it opens
+   461 plug-ins at every start. A copy of its `Contents` in a plain folder (not `.app`) can write the list: run that copy once with
+   `--reset-plugins-cache --no-audio`. Then the ordinary VLC started with `VLC_PLUGIN_PATH=<copy>/MacOS/plugins` and `--no-plugins-scan` is
+   ready in 0.2 s and keeps its own identity and permissions. To build in the Mac's `spela-vlc-launch`: make the copy again when VLC's
+   version changes, use the ordinary start when it is missing. Not yet run with a window or with sound.
+2. **Connect before the click, without fetching video.** The first piece waits for peers to connect and unchoke (up to 15 s). A torrent whose
+   requests are held back until the play could have both done while the list is read: a gate before the piece requests in our librqbit fork,
+   with a storage that creates no file until the first write, and an end after a minute without a play. Also for the next episode.
+3. **Share the opening pieces between peers from the start.** One peer fetches a whole 8 to 16 MB piece; the first and the last piece often
+   decide the wait (`URGENT_PIECES`, `HELP_GRACE` in the fork). Helpers fetching different chunks from the first second would cost little.
+4. **More reachable peers:** compare upstream's version with uTP against ours, on the same releases, before any upgrade.
+
+**May spela restart during a film?** His question: *"we needn't worry about redeploys while playing, in the future, perhaps? Make sure this is
+absolutely safe before making this change of policy, however!"* Seen: 30 December VLC asked again from the same byte 4 s after a restart and
+played on; 4 August the same; 5 November a restart 30 s into a play cut it. Untested: a file still downloading (its torrent is checked again
+for a minute or two after a restart), a paused film, a Chromecast. Until each is run on the test copy the deploy waits for VLC to be closed.
+
 ### 🔓 WATCH: the next large plays, for how fast they open
 
 A 25.8 GB episode took 3 min 40 s to open on 29 December. **Cause, proven:** the readiness poll asked ffprobe for the video's length
