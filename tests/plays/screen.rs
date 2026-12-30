@@ -205,7 +205,7 @@ async fn cancel_means_that_nothing_opens() {
         &uhd(1, "SLOW"),
         film(Subs::English, Shape::Mkv, false),
         80,
-        Swarm::Slow(15),
+        Swarm::Slow(45),
     );
     w.release(E1, slow).await;
     w.start().await;
