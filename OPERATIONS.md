@@ -285,6 +285,18 @@ restart waits out `TimeoutStopSec` and is then SIGKILLed — expected, and the j
 `stop-sigterm timed out, Killing` line is normal. Reconnection, not draining, is what
 carries a stream across the gap.
 
+What a film sees of a restart, by how soon its bytes flow again:
+
+- **The known torrents' files are checked first**, and a film still downloading waits for that. One piece per file is
+  read when the machine has been up since the last full check (`~/.spela/checked_boot`), and about every 50th piece too
+  after the machine was down, since only that can lose what was written. Read in full, seven torrents on a slow disk took 27 s.
+- **The blocklist is read from the copy in the state directory** (`blocklist`, renewed in the background once a day), so a
+  start does not wait for the network.
+- **A restored torrent is paused**, also one that comes out of its check later, unless a play has asked for it since the
+  start (`settle_after_check`). librqbit refuses a pause during the check; before this was dealt with, a restart during
+  a film left a pack downloading 90 GB nobody had asked for.
+- `serve_torrent_stream` holds a request for up to 30 s while the check runs. Longer than that is an error, which ends VLC's play.
+
 ## A Second Instance on a Desktop
 
 When the server host is offline, a desktop can run its own instance for VLC playback alone:

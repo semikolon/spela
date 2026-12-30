@@ -19,34 +19,31 @@ reach its music player. Today no such helper ships with spela (`helpers/` holds 
 ### Faster starts: what comes next
 
 The rules in force: `docs/PLAYBACK_READINESS.md`. The timing tools are in the maintainer's dotfiles, `tools/spela-start-timing/`:
-`compare.sh` lets two builds take turns over the same titles, `fork-tests.sh` runs our librqbit's streaming tests side by side.
+`compare.sh` lets two builds take turns over the same titles, `medians.py` sums them up, `fork-tests.sh` runs our librqbit's streaming
+tests side by side.
 
-**The server runs 78e98ad. Master holds more, and is not to be deployed with the library it pins now** (`71acd6f0`): there the first and the
-last piece are shared between three peers in fixed thirds, and on real films that lost to the running version in most plays
-(`compare-2026-12-30.txt`: rounds with the same eight titles). In our own tests, where peers stood 0 ms away, it had looked eight times faster.
+**Measured, three rounds with the same eight titles** (`compare-2026-12-30-b.txt`): from the click until VLC may open, a median of 4.5 s
+against 6.7 s before; 2 of 24 plays over 10 s against 5; no stalls. What is left is the swarm: the time to the torrent's file list
+when nobody looked it up ahead (0 to 8 s), and the first piece from few or slow peers.
 
-1. **Ship the rest first.** On `2bf135b0` (peers help only with a late piece, as the server runs) put `available_from` from `71acd6f0`, pin that,
-   run `compare.sh` against the running build, deploy if it is no worse. In it: readiness read from the piece map (a poll used to wait up to
-   1.2 s for each source and read up to 64 MB), up to two equals beside a silent source, no blocking race while equals run, the race
-   remembered by release, the start page's first rows looked up ahead, a log line for polls over a second.
-2. **Sharing by speed**, branch `sharing-by-speed` of the library (`live/shares.rs`: each peer takes the next chunk nobody was asked for; a
-   clearly faster one takes over what a slow one owes; nobody waits). With 200 ms between the peers: one fast among three slow ones 6.9 s
-   for 12 MiB (10.3 without sharing), but one slow among three fast ones 5.2 s for 16 MiB (2.8 before). Find why, then `compare.sh`, and
-   only a clear win on real films goes in.
-3. **Oppenheimer waited 7 s after the switch** to a source that could already be opened; one poll took 4.4 s. The new log line names the step.
-4. **Connect before the click, without fetching video**, and **more reachable peers** (upstream's uTP), as before: thin swarms are what is left.
+1. **Sharing the first piece between peers.** Fixed thirds lost on real films (`compare-2026-12-30.txt`: median 12.8 s against 6.2), though
+   our own test, with peers 0 ms away, had it eight times faster. The next attempt is the library's branch `sharing-by-speed`
+   (`live/shares.rs`: each peer takes the next chunk nobody was asked for, and a clearly faster one takes over what a slow one owes). With
+   200 ms between peers it wins with one fast peer among slow ones (12 MiB in 6.9 s against 10.3) and loses with one slow among fast ones
+   (16 MiB in 5.2 s against 2.8). Likely why, not tested: at the start all chunks are handed out at once, a fast peer that has sent
+   nothing yet gets none, goes on to a whole new piece and does not look back until it is done. Only a clear win with `compare.sh` goes in.
+2. **Connect before the click, without fetching video**, and **more reachable peers** (upstream's uTP).
 
 **May spela restart during a film?** His question: *"we needn't worry about redeploys while playing, in the future, perhaps? Make sure this is
-absolutely safe before making this change of policy, however!"* Seen: 30 December VLC asked again from the same byte 4 s after a restart and
-played on; 4 August the same; 5 November a restart 30 s into a play cut it. Untested: a file still downloading (its torrent is checked again
-for a minute or two after a restart), a paused film, a Chromecast. Until each is run on the test copy the deploy waits for VLC to be closed.
-The test is written: `restart_during_film.py <playing|paused|complete|complete-paused> <title>` in the same folder (a real VLC without window or
-sound against a copy that restarts behind a systemd socket, as the server does). Not run yet; port 7891 must be free.
+absolutely safe before making this change of policy, however!"* **A restart, yes, with VLC; a new version, no.** Tested with a real VLC
+without window or sound, counting the pictures it shows (`restart_during_film.py`; VLC's clock runs on without any): a film still
+downloading, the same paused, a whole one, the same paused: never more than 0.3 s between two pictures. With the new process held
+still for 25 s, as a slow disk could, the picture stood for 17 s and went on by itself.
+What a test cannot promise is that the new version starts and plays at all, and the first to find out would be the viewer. So a
+deploy keeps waiting until VLC is closed, and one he asks for during a film is a restart he can take. A Chromecast is not
+tested: there spela loads the film again from the last position (`maybe_resume_stream_on_boot`), which is seen on the TV.
 
 ### 🔓 WATCH: the next large plays, for how fast they open
-
-**Look at:** `fastresume` is on, yet a known pack is read again whole at each restart, a minute or two for a large one, and a play in that
-time waits for it.
 
 **The rule for helping with a late piece** (our fork `semikolon/rqbit`, branch `streaming-urgent-pieces`): up to two more peers help with the
 first four pieces a reader waits for, once a piece arrives at less than half the speed the helper would fetch it at. One slow seeder among

@@ -56,8 +56,7 @@ so the first Continue row and the first New Episodes row are looked up when the 
 next episode when `/up-next` is (`prepare_play`, at most every 25 minutes a title).
 
 **What is here is asked, not read.** Readiness asks the torrent's piece map (`available_from` in our librqbit) and answers at once.
-Until 2026-12-30 it read the opening and waited for what was missing, since librqbit could not be asked: every source a poll looked
-at cost up to 1.2 s. The lasting reader (`hold_opening`) is what keeps those pieces first in line now.
+Reading the opening instead cost up to 1.2 s for every source a poll looked at, since it waited for what was missing. The lasting reader (`hold_opening`) is what keeps those pieces first in line now.
 
 **Sharing the first piece between peers is not in force** (`TODO.md` § Faster starts). A test between sessions on one machine cannot show
 what a waiting peer loses: put a distance between them (`far_away` in the fork's `e2e_stream.rs`), and let real films decide.
